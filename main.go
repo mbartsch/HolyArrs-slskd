@@ -1,0 +1,173 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"log"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+	"unicode"
+)
+
+const pluginID = "slskd"
+
+type plugin struct {
+	slskd       api
+	holy        api
+	store       *store
+	downloadDir string
+	aliases     map[string][]string // lowercased artist -> other names peers use
+	albumOnly   bool                // search the album alone first, filtering by artist locally
+}
+
+func main() {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	p, err := configured()
+	if err != nil {
+		log.Print(err)
+		return
+	}
+	var wg sync.WaitGroup
+	for _, hook := range []string{"releases", "downloader"} {
+		wg.Add(1)
+		go func() { defer wg.Done(); p.poll(ctx, hook) }()
+	}
+	wg.Wait()
+}
+
+func configured() (*plugin, error) {
+	setting := func(k string) string { return strings.TrimSpace(os.Getenv("HOLYARRS_PLUGIN_SETTING_" + k)) }
+	slskdURL, err := serverURL(setting("URL"))
+	if err != nil {
+		return nil, errors.New("set the slskd server URL to an http(s) address without credentials or a query")
+	}
+	holyURL, err := serverURL(os.Getenv("HOLYARRS_PLUGIN_TARGET"))
+	if err != nil {
+		return nil, errors.New("HolyArrs did not provide a valid plugin target")
+	}
+	key, token := setting("API_KEY"), os.Getenv("HOLYARRS_PLUGIN_TOKEN")
+	if key == "" || token == "" {
+		return nil, errors.New("slskd API key and HolyArrs plugin token are required")
+	}
+	dir := setting("DOWNLOAD_DIR")
+	if !strings.HasPrefix(dir, "/") || strings.Contains(dir, "\\") || strings.IndexFunc(dir, unicode.IsControl) >= 0 {
+		return nil, errors.New("set Download directory to slskd's absolute Linux completed-download directory")
+	}
+	s, err := openStore(os.Getenv("HOLYARRS_PLUGIN_DATA"))
+	if err != nil {
+		return nil, err
+	}
+	client := &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), albumOnly: setting("ALBUM_ONLY") == "true"}, nil
+}
+
+// parseAliases reads "Artist = Alias, Alias; Artist = Alias".
+// shortcut: names containing , ; or = cannot be written, use a richer setting if that ever matters.
+func parseAliases(s string) map[string][]string {
+	out := map[string][]string{}
+	for _, entry := range strings.Split(s, ";") {
+		name, rest, ok := strings.Cut(entry, "=")
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !ok || name == "" {
+			continue
+		}
+		for _, a := range strings.Split(rest, ",") {
+			if a = strings.TrimSpace(a); a != "" {
+				out[name] = append(out[name], a)
+			}
+		}
+	}
+	return out
+}
+
+func serverURL(s string) (string, error) {
+	u, err := url.Parse(s)
+	if err != nil || u == nil || (u.Scheme != "http" && u.Scheme != "https") || u.Hostname() == "" || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
+		return "", errors.New("invalid server URL")
+	}
+	return strings.TrimRight(u.String(), "/"), nil
+}
+
+type hookJob struct {
+	ID      string          `json:"id"`
+	Op      string          `json:"op"`
+	Payload json.RawMessage `json:"payload"`
+}
+
+func (p *plugin) poll(ctx context.Context, hook string) {
+	endpoint := "/api/v1/plugin-hooks/" + hook
+	slots := make(chan struct{}, 2)
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	backoff := time.Second
+	for ctx.Err() == nil {
+		select {
+		case slots <- struct{}{}:
+		case <-ctx.Done():
+			return
+		}
+		var j hookJob
+		status, err := p.holy.call(ctx, "GET", endpoint, nil, &j)
+		if err != nil {
+			<-slots
+			log.Printf("%s poll failed: %v", hook, err)
+			if !sleep(ctx, backoff) {
+				return
+			}
+			backoff = min(backoff*2, 30*time.Second)
+			continue
+		}
+		backoff = time.Second
+		if status == http.StatusNoContent {
+			<-slots
+			continue
+		}
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			defer func() { <-slots }()
+			limit := 24 * time.Second
+			if hook == "releases" {
+				limit = 45 * time.Second
+			}
+			work, cancel := context.WithTimeout(ctx, limit)
+			defer cancel()
+			var data any
+			var err error
+			if hook == "releases" {
+				data, err = p.release(work, j)
+			} else {
+				data, err = p.downloader(work, j)
+			}
+			answer := map[string]any{"job": j.ID, "data": data}
+			if err != nil {
+				answer = map[string]any{"job": j.ID, "error": err.Error()}
+			}
+			reply, done := context.WithTimeout(ctx, 5*time.Second)
+			defer done()
+			if _, err := p.holy.call(reply, "POST", endpoint, answer, nil); err != nil {
+				log.Printf("%s answer failed: %v", hook, err)
+			}
+		}()
+	}
+}
+
+func sleep(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}

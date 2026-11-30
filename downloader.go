@@ -1,0 +1,285 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path"
+	"regexp"
+	"strings"
+	"time"
+)
+
+var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
+
+type transfer struct {
+	ID               string     `json:"id"`
+	BatchID          string     `json:"batchId"`
+	Filename         string     `json:"filename"`
+	Size             int64      `json:"size"`
+	BytesTransferred int64      `json:"bytesTransferred"`
+	AverageSpeed     float64    `json:"averageSpeed"`
+	State            string     `json:"state"`
+	NextAttemptAt    *time.Time `json:"nextAttemptAt"`
+}
+type batch struct {
+	ID        string     `json:"id"`
+	Username  string     `json:"username"`
+	Transfers []transfer `json:"transfers"`
+	Options   struct {
+		Destination string `json:"destination"`
+	} `json:"options"`
+}
+type file struct {
+	Name     string
+	Size     int64
+	Progress float64
+}
+type downloadJob struct {
+	ID, Name, Category, SavePath, ContentPath string
+	Size                                      int64
+	Progress                                  float64
+	Speed                                     int64
+	State, Detail                             string
+	Files                                     []file
+	AddedAt                                   int64
+}
+
+func destination(id string) string { return "holyarrs/" + id }
+
+func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
+	if j.Op == "health" {
+		if _, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads", nil, nil); err != nil {
+			return nil, err
+		}
+		return map[string]string{"version": "slskd plugin 0.1.1"}, nil
+	}
+	var in struct {
+		ID          string `json:"id"`
+		Name        string `json:"name"`
+		Category    string `json:"category"`
+		File        []byte `json:"file"`
+		Stopped     bool   `json:"stopped"`
+		DeleteFiles bool   `json:"delete_files"`
+	}
+	if err := json.Unmarshal(j.Payload, &in); err != nil {
+		return nil, errors.New("invalid downloader request")
+	}
+	p.store.mu.Lock()
+	defer p.store.mu.Unlock()
+	switch j.Op {
+	case "add":
+		if in.Stopped {
+			return nil, errors.New("slskd cannot add a paused album")
+		}
+		var d descriptor
+		if len(in.File) > 1024 || json.Unmarshal(in.File, &d) != nil || !keyPattern.MatchString(d.OfferID) {
+			return nil, errors.New("invalid Soulseek release descriptor")
+		}
+		for id, r := range p.store.state.Jobs {
+			if !r.Removed && r.OfferID == d.OfferID && r.Category == in.Category {
+				if r.Removing {
+					return nil, errors.New("album removal is still pending; retry removal first")
+				}
+				if err := p.ensureBatch(ctx, id, r); err != nil {
+					return nil, err
+				}
+				return map[string]string{"id": id}, nil
+			}
+		}
+		o, ok := p.store.state.Offers[d.OfferID]
+		if !ok {
+			return nil, errors.New("search result expired; search again")
+		}
+		id := uuid()
+		r := record{Offer: o, OfferID: d.OfferID, Category: in.Category, Created: time.Now().Unix()}
+		next := p.store.copy()
+		next.Jobs[id] = r
+		if err := p.store.save(next); err != nil {
+			return nil, err
+		}
+		if err := p.ensureBatch(ctx, id, r); err != nil {
+			return nil, err
+		}
+		return map[string]string{"id": id}, nil
+	case "list":
+		out := []downloadJob{}
+		for id, r := range p.store.state.Jobs {
+			if r.Removed || r.Category != in.Category {
+				continue
+			}
+			job, err := p.job(ctx, id, r)
+			if err != nil {
+				return nil, err
+			}
+			out = append(out, job)
+		}
+		return out, nil
+	case "get", "remove", "pause", "resume":
+		r, ok := p.store.state.Jobs[in.ID]
+		if !ok || r.Removed || !uuidPattern.MatchString(in.ID) {
+			return nil, errors.New("download not found")
+		}
+		if j.Op == "get" {
+			return p.job(ctx, in.ID, r)
+		}
+		if j.Op == "pause" || j.Op == "resume" {
+			return nil, errors.New("slskd has no per-album pause/resume API; manage transfers in slskd")
+		}
+		if in.DeleteFiles {
+			return nil, errors.New("file deletion is not supported; remove with Keep files, then manage files in slskd")
+		}
+		return nil, p.remove(ctx, in.ID, r)
+	default:
+		return nil, errors.New("unsupported downloader operation")
+	}
+}
+
+func (p *plugin) readBatch(ctx context.Context, id string, r record) (batch, error) {
+	var b batch
+	_, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads/batches/"+id, nil, &b)
+	if err != nil {
+		return b, err
+	}
+	if b.ID != id || b.Username != r.Offer.Username || b.Options.Destination != destination(id) {
+		return b, errors.New("slskd batch identity or destination changed; refusing to use it")
+	}
+	expected := map[string]int64{}
+	for _, f := range r.Offer.Files {
+		expected[f.Filename] = f.Size
+	}
+	seen := map[string]bool{}
+	for _, t := range b.Transfers {
+		size, ok := expected[t.Filename]
+		if !uuidPattern.MatchString(t.ID) || t.BatchID != id || !ok || size != t.Size || seen[t.Filename] {
+			return b, errors.New("slskd batch contains unexpected transfers; refusing to use it")
+		}
+		seen[t.Filename] = true
+	}
+	return b, nil
+}
+
+func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
+	if r.Sent {
+		return nil
+	}
+	_, err := p.readBatch(ctx, id, r)
+	if err != nil && !errors.Is(err, statusError(404)) {
+		return err
+	}
+	if errors.Is(err, statusError(404)) {
+		request := map[string]any{"id": id, "username": r.Offer.Username, "files": r.Offer.Files, "options": map[string]string{"destination": destination(id)}}
+		_, err = p.slskd.call(ctx, "POST", "/api/v0/transfers/downloads/batches", request, nil)
+		if err != nil && !errors.Is(err, statusError(409)) {
+			return err
+		}
+		// A timed-out previous add may have created this batch. Never enqueue under another id.
+		if _, err = p.readBatch(ctx, id, r); err != nil {
+			return err
+		}
+	}
+	r.Sent = true
+	next := p.store.copy()
+	next.Jobs[id] = r
+	return p.store.save(next)
+}
+
+func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, error) {
+	if !r.Sent && !r.Removing {
+		if err := p.ensureBatch(ctx, id, r); err != nil {
+			return downloadJob{}, err
+		}
+	}
+	b, err := p.readBatch(ctx, id, r)
+	if err != nil {
+		if !errors.Is(err, statusError(404)) {
+			return downloadJob{}, err
+		}
+		job := summarize(p.downloadDir, id, r, b)
+		job.State, job.Detail = "failed", "slskd batch is missing; check slskd history retention"
+		return job, nil
+	}
+	return summarize(p.downloadDir, id, r, b), nil
+}
+
+func summarize(root, id string, r record, b batch) downloadJob {
+	folder := path.Join(root, destination(id))
+	j := downloadJob{ID: id, Name: r.Offer.Title, Category: r.Category, SavePath: folder, ContentPath: folder, AddedAt: r.Created, State: "queued", Files: []file{}}
+	byName := map[string]transfer{}
+	for _, t := range b.Transfers {
+		byName[t.Filename] = t
+	}
+	var bytes int64
+	done, failed, active, missing := 0, 0, 0, 0
+	for _, f := range r.Offer.Files {
+		t, ok := byName[f.Filename]
+		j.Size += f.Size
+		transferred := min(max(t.BytesTransferred, 0), f.Size)
+		if strings.Contains(t.State, "Succeeded") {
+			transferred = f.Size
+			done++
+		} else if t.NextAttemptAt != nil { /* slskd owns scheduled retries */
+		} else if strings.Contains(t.State, "Errored") || strings.Contains(t.State, "Cancelled") || strings.Contains(t.State, "Rejected") || strings.Contains(t.State, "TimedOut") {
+			failed++
+		} else if strings.Contains(t.State, "InProgress") {
+			active++
+		}
+		if !ok {
+			missing++
+		}
+		bytes += transferred
+		if t.AverageSpeed > 0 && t.AverageSpeed < 1<<40 && !strings.Contains(t.State, "Completed") {
+			j.Speed += int64(t.AverageSpeed)
+		}
+		j.Files = append(j.Files, file{Name: path.Base(remoteName(f.Filename)), Size: f.Size, Progress: float64(transferred) / float64(f.Size)})
+	}
+	if j.Size > 0 {
+		j.Progress = float64(bytes) / float64(j.Size)
+	}
+	switch {
+	case r.Removing:
+		j.State = "failed"
+		j.Detail = "removal interrupted; remove again to finish"
+	case done == len(r.Offer.Files) && done > 0:
+		j.State = "finished"
+		j.Detail = "all album files downloaded"
+	case missing > 0:
+		j.State = "failed"
+		j.Detail = fmt.Sprintf("slskd did not queue %d of %d files; album is incomplete", missing, len(r.Offer.Files))
+	case failed > 0:
+		j.State = "failed"
+		j.Detail = fmt.Sprintf("%d album files failed; retry them in slskd", failed)
+	case active > 0:
+		j.State = "downloading"
+		j.Detail = "downloading from Soulseek peer"
+	default:
+		j.Detail = "waiting for Soulseek peer or slskd retry"
+	}
+	return j
+}
+
+func (p *plugin) remove(ctx context.Context, id string, r record) error {
+	r.Removing = true
+	next := p.store.copy()
+	next.Jobs[id] = r
+	if err := p.store.save(next); err != nil {
+		return err
+	}
+	b, err := p.readBatch(ctx, id, r)
+	if err != nil && !errors.Is(err, statusError(404)) {
+		return err
+	}
+	for _, t := range b.Transfers {
+		endpoint := "/api/v0/transfers/downloads/" + url.PathEscape(r.Offer.Username) + "/" + t.ID + "?remove=true"
+		if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+			return err
+		}
+	}
+	r.Removed = true
+	r.Removing = false
+	next = p.store.copy()
+	next.Jobs[id] = r
+	return p.store.save(next)
+}

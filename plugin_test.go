@@ -1,0 +1,608 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"os"
+	"path/filepath"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+func request(op string, payload any) hookJob {
+	b, _ := json.Marshal(payload)
+	return hookJob{ID: "test", Op: op, Payload: b}
+}
+
+func TestGroupingAndSafePaths(t *testing.T) {
+	files := []remoteFile{
+		{`Music\Artist\Album\CD1\01 First.flac`, 100},
+		{`Music\Artist\Album\CD2\02 Second.flac`, 200},
+		{`Music\Artist\Album\CD1\01 First.flac`, 100}, // repeated response
+		{`Music\Artist\Album\01 First.mp3`, 80},
+		{`Music\Artist\Album\cover.jpg`, 20},
+		{`Music\Artist\Album\..\unsafe.flac`, 100},
+		{`Music\Artist\Other\wrong.flac`, 100},
+	}
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: files}, {Username: "other-peer", Files: files[:1]}}, "Artist", "Artist Album")
+	if len(offers) != 3 {
+		t.Fatalf("offers: %+v", offers)
+	}
+	var flac offer
+	for _, o := range offers {
+		if o.Username == "peer" && strings.Contains(o.Title, "FLAC") {
+			flac = o
+		}
+	}
+	if len(flac.Files) != 2 || flac.Title != "Artist - Album [FLAC]" {
+		t.Fatalf("FLAC grouping: %+v", flac)
+	}
+	again := groupOffers([]searchResponse{{Username: "other-peer", Files: files[:1]}, {Username: "peer", Files: files}}, "Artist", "Artist Album")
+	for i := range offers {
+		offers[i].Created = 0
+	}
+	for i := range again {
+		again[i].Created = 0
+	}
+	if !reflect.DeepEqual(offers, again) {
+		t.Fatal("results depend on response order")
+	}
+	collision := []remoteFile{{`Music\Artist\Album\CD1\01.flac`, 100}, {`Music\Artist\Album\CD2\01.flac`, 200}}
+	if got := groupOffers([]searchResponse{{Username: "peer", Files: collision}}, "Artist", "Artist Album"); len(got) != 0 {
+		t.Fatal("flattened filename collision accepted")
+	}
+	for _, bad := range []remoteFile{{"a/../b.flac", 1}, {"a/track\n.flac", 1}, {"a/evil?.flac", 1}, {"a/track.flac", 0}, {"a/track.flac", 1 << 41}} {
+		if validFile(bad) {
+			t.Errorf("unsafe file accepted: %+v", bad)
+		}
+	}
+}
+
+func TestSourceContractSearchAndDescriptor(t *testing.T) {
+	var deleted bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-API-Key") != "secret" {
+			t.Error("missing slskd credential")
+		}
+		switch {
+		case r.Method == "POST" && r.URL.Path == "/api/v0/searches":
+			var in map[string]any
+			json.NewDecoder(r.Body).Decode(&in)
+			if in["searchText"] != "Artist Album" || in["searchTimeout"] != float64(5) {
+				t.Errorf("search request: %+v", in)
+			}
+			fmt.Fprint(w, `{}`)
+		case r.Method == "DELETE":
+			deleted = true
+			w.WriteHeader(204)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Music\\Artist\\Album\\01.flac","size":100}]}]`)
+		default:
+			fmt.Fprint(w, `{"state":"Completed, TimedOut","isComplete":true}`)
+		}
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	result, err := p.release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Artist&album=Album"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer := result.(feedAnswer)
+	var feed struct {
+		Items []struct {
+			Title string `xml:"title"`
+			GUID  string `xml:"guid"`
+			Link  string `xml:"link"`
+			Attrs []struct {
+				XMLName xml.Name
+				Name    string `xml:"name,attr"`
+				Value   string `xml:"value,attr"`
+			} `xml:"attr"`
+		} `xml:"channel>item"`
+	}
+	if err := xml.Unmarshal(answer.Body, &feed); err != nil {
+		t.Fatalf("RSS %s: %v", answer.Body, err)
+	}
+	if deleted || len(feed.Items) != 1 {
+		t.Fatalf("feed: %s, search deleted: %v", answer.Body, deleted)
+	}
+	item := feed.Items[0]
+	if item.Link != "plugin://slskd/get/"+item.GUID || item.Title != "Artist - Album [FLAC]" {
+		t.Fatalf("item: %+v", item)
+	}
+	if len(item.Attrs) != 2 || item.Attrs[0].XMLName.Space != "http://torznab.com/schemas/2015/feed" {
+		t.Fatalf("Torznab attributes: %+v", item.Attrs)
+	}
+	result, err = p.release(context.Background(), request("fetch", feedCall{"GET", "/get/" + item.GUID, ""}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d descriptor
+	if err := json.Unmarshal(result.(feedAnswer).Body, &d); err != nil || d.OfferID != item.GUID {
+		t.Fatalf("descriptor: %+v, %v", d, err)
+	}
+	reloaded, err := openStore(filepath.Dir(p.store.path))
+	if err != nil || len(reloaded.state.Offers) != 1 {
+		t.Fatalf("offers not persisted: %v", err)
+	}
+	result, err = p.release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music"}))
+	if err != nil || strings.Contains(string(result.(feedAnswer).Body), "<item>") {
+		t.Fatal("empty search must be an empty feed")
+	}
+}
+
+func testPlugin(t *testing.T, srv *httptest.Server) *plugin {
+	t.Helper()
+	s, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &plugin{slskd: api{srv.URL, "X-API-Key", "secret", srv.Client()}, store: s, downloadDir: "/downloads"}
+}
+
+type fakeSlskd struct {
+	mu        sync.Mutex
+	batches   map[string]batch
+	posts     int
+	lostReply bool
+	deleted   []string
+}
+
+func (f *fakeSlskd) serve(w http.ResponseWriter, r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	switch {
+	case r.Method == "GET":
+		id := strings.TrimPrefix(r.URL.Path, "/api/v0/transfers/downloads/batches/")
+		b, ok := f.batches[id]
+		if !ok {
+			w.WriteHeader(404)
+			return
+		}
+		json.NewEncoder(w).Encode(b)
+	case r.Method == "POST":
+		var in struct {
+			ID, Username string
+			Files        []remoteFile
+			Options      struct{ Destination string }
+		}
+		if err := json.NewDecoder(r.Body).Decode(&in); err != nil {
+			panic(err)
+		}
+		f.posts++
+		if _, ok := f.batches[in.ID]; ok {
+			w.WriteHeader(409)
+			return
+		}
+		b := batch{ID: in.ID, Username: in.Username}
+		b.Options.Destination = in.Options.Destination
+		for _, file := range in.Files {
+			b.Transfers = append(b.Transfers, transfer{ID: uuid(), BatchID: in.ID, Filename: file.Filename, Size: file.Size, State: "Queued, Remotely"})
+		}
+		f.batches[in.ID] = b
+		if f.lostReply {
+			f.lostReply = false
+			w.WriteHeader(503)
+			return
+		}
+		w.WriteHeader(201)
+		json.NewEncoder(w).Encode(map[string]any{"batch": b, "failures": []any{}})
+	case r.Method == "DELETE":
+		f.deleted = append(f.deleted, r.URL.RequestURI())
+		w.WriteHeader(204)
+	default:
+		w.WriteHeader(405)
+	}
+}
+
+func seedOffer(t *testing.T, p *plugin) (string, []byte) {
+	t.Helper()
+	o := offer{Username: "peer", Title: "Artist - Album [FLAC]", Files: []remoteFile{{`Music\Artist\Album\01.flac`, 100}, {`Music\Artist\Album\02.flac`, 200}}, Created: time.Now().Unix()}
+	id := offerID(o)
+	next := p.store.copy()
+	next.Offers[id] = o
+	if err := p.store.save(next); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := json.Marshal(descriptor{id})
+	return id, b
+}
+
+func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}, lostReply: true}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	add := request("add", map[string]any{"file": payload, "category": "music"})
+	if _, err := p.downloader(context.Background(), add); err == nil {
+		t.Fatal("lost reply must fail the hook")
+	}
+	if len(p.store.state.Jobs) != 1 || f.posts != 1 {
+		t.Fatal("no durable record before enqueue")
+	}
+	s, err := openStore(filepath.Dir(p.store.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.store = s
+	answer, err := p.downloader(context.Background(), add)
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	if f.posts != 1 || !p.store.state.Jobs[id].Sent {
+		t.Fatal("restart enqueued a duplicate")
+	}
+	if _, err := p.downloader(context.Background(), add); err != nil || f.posts != 1 {
+		t.Fatalf("repeat add: %v, posts %d", err, f.posts)
+	}
+	f.mu.Lock()
+	b := f.batches[id]
+	b.Transfers[0].State = "Completed, Succeeded"
+	b.Transfers[1].State = "InProgress, Downloading"
+	b.Transfers[1].BytesTransferred = 100
+	f.batches[id] = b
+	f.mu.Unlock()
+	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := answer.(downloadJob)
+	if j.State != "downloading" || j.Progress != float64(200)/300 || j.Files[0].Name != "01.flac" || j.SavePath != "/downloads/holyarrs/"+id {
+		t.Fatalf("progress: %+v", j)
+	}
+	f.mu.Lock()
+	b.Transfers[1].State = "Completed, Succeeded"
+	f.batches[id] = b
+	f.mu.Unlock()
+	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
+	if err != nil || answer.(downloadJob).State != "finished" || answer.(downloadJob).Progress != 1 {
+		t.Fatalf("completion: %+v, %v", answer, err)
+	}
+	for _, op := range []string{"pause", "resume"} {
+		if _, err := p.downloader(context.Background(), request(op, map[string]string{"id": id})); err == nil {
+			t.Errorf("%s falsely supported", op)
+		}
+	}
+	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id, "delete_files": true})); err == nil || len(f.deleted) != 0 {
+		t.Fatal("unsafe file deletion")
+	}
+	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id})); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 2 || !p.store.state.Jobs[id].Removed {
+		t.Fatalf("removal: %+v", f.deleted)
+	}
+	for _, endpoint := range f.deleted {
+		if !strings.HasPrefix(endpoint, "/api/v0/transfers/downloads/peer/") || !strings.HasSuffix(endpoint, "?remove=true") {
+			t.Fatalf("unsafe removal: %s", endpoint)
+		}
+	}
+	if _, err := p.downloader(context.Background(), request("get", map[string]string{"id": id})); err == nil {
+		t.Fatal("removed job returned")
+	}
+	answer, err = p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+	if err != nil || len(answer.([]downloadJob)) != 0 {
+		t.Fatalf("removed job listed: %+v %v", answer, err)
+	}
+}
+
+func TestIncompleteBatchAndScheduledRetry(t *testing.T) {
+	r := record{Offer: offer{Files: []remoteFile{{"a/01.flac", 100}, {"a/02.flac", 200}}}}
+	b := batch{Transfers: []transfer{{Filename: "a/01.flac", State: "Completed, Succeeded"}}}
+	if j := summarize("/downloads", "id", r, b); j.State != "failed" || j.Progress == 1 {
+		t.Fatalf("partial album finished: %+v", j)
+	}
+	next := time.Now().Add(time.Minute)
+	b.Transfers = append(b.Transfers, transfer{Filename: "a/02.flac", State: "Completed, Errored", NextAttemptAt: &next})
+	if j := summarize("/downloads", "id", r, b); j.State != "queued" {
+		t.Fatalf("scheduled retry failed: %+v", j)
+	}
+	b.Transfers[1].NextAttemptAt = nil
+	if j := summarize("/downloads", "id", r, b); j.State != "failed" {
+		t.Fatalf("permanent error ignored: %+v", j)
+	}
+}
+
+func TestBatchOwnershipAndRemovalRestart(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	f.mu.Lock()
+	b := f.batches[id]
+	b.Options.Destination = "someone-elses-files"
+	f.batches[id] = b
+	f.mu.Unlock()
+	if _, err := p.downloader(context.Background(), request("remove", map[string]string{"id": id})); err == nil || len(f.deleted) != 0 {
+		t.Fatal("removed a batch whose destination changed")
+	}
+	s, err := openStore(filepath.Dir(p.store.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.store = s
+	if !s.state.Jobs[id].Removing {
+		t.Fatal("removal intent was not persisted")
+	}
+	f.mu.Lock()
+	b.Options.Destination = destination(id)
+	f.batches[id] = b
+	f.mu.Unlock()
+	if _, err := p.downloader(context.Background(), request("remove", map[string]string{"id": id})); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 2 {
+		t.Fatalf("restart did not finish removal: %v", f.deleted)
+	}
+}
+
+func TestStateFailureAndInvalidInput(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "state.json"), []byte(`{"jobs":`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := openStore(dir); err == nil {
+		t.Fatal("corrupt state silently overwritten")
+	}
+	s, err := openStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := s.copy()
+	next.Offers["new"] = offer{}
+	s.path = filepath.Join(t.TempDir(), "missing", "state.json")
+	if err := s.save(next); err == nil || len(s.state.Offers) != 0 {
+		t.Fatal("failed save published unsaved state")
+	}
+	for _, raw := range []string{"", "file:///tmp/test", "https://user:password@host", "http://host/?key=secret", "http://host/#secret"} {
+		if _, err := serverURL(raw); err == nil {
+			t.Errorf("unsafe server URL accepted: %q", raw)
+		}
+	}
+	if got, err := serverURL("http://slskd:5030/prefix/"); err != nil || got != "http://slskd:5030/prefix" {
+		t.Fatalf("valid URL: %q, %v", got, err)
+	}
+}
+
+func TestCredentialsNeverFollowRedirectsOrAppearInErrors(t *testing.T) {
+	var received bool
+	other := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { received = true; fmt.Fprint(w, `{}`) }))
+	defer other.Close()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL+"/?key=secret", 302) }))
+	defer srv.Close()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	a := api{srv.URL, "X-API-Key", "secret", client}
+	_, err := a.call(context.Background(), "GET", "/", nil, nil)
+	if !errors.Is(err, statusError(302)) || received || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("credential exposure: %v, followed %v", err, received)
+	}
+}
+
+func TestRSSPaging(t *testing.T) {
+	answer := rss([]rssItem{{Title: "first"}, {Title: "second"}}, url.Values{"offset": {"1"}, "limit": {"1"}})
+	if !strings.Contains(string(answer.Body), "second") || strings.Contains(string(answer.Body), "first") {
+		t.Fatalf("page: %s", answer.Body)
+	}
+}
+
+func TestConfiguredHooksPollAndStop(t *testing.T) {
+	answers := make(chan map[string]json.RawMessage, 2)
+	var mu sync.Mutex
+	served := map[string]bool{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v0/transfers/downloads" {
+			if r.Header.Get("X-API-Key") != "secret" {
+				t.Error("missing slskd key")
+			}
+			fmt.Fprint(w, `{}`)
+			return
+		}
+		if r.Header.Get("Authorization") != "Bearer token" {
+			t.Error("missing HolyArrs token")
+		}
+		if r.Method == "POST" {
+			var answer map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&answer); err != nil {
+				t.Error(err)
+			}
+			answers <- answer
+			w.WriteHeader(204)
+			return
+		}
+		mu.Lock()
+		already := served[r.URL.Path]
+		served[r.URL.Path] = true
+		mu.Unlock()
+		if already {
+			<-r.Context().Done()
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/releases") {
+			json.NewEncoder(w).Encode(request("fetch", feedCall{"GET", "/api", "t=caps"}))
+		} else {
+			json.NewEncoder(w).Encode(request("health", nil))
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("HOLYARRS_PLUGIN_TARGET", srv.URL)
+	t.Setenv("HOLYARRS_PLUGIN_TOKEN", "token")
+	t.Setenv("HOLYARRS_PLUGIN_SETTING_URL", srv.URL)
+	t.Setenv("HOLYARRS_PLUGIN_SETTING_API_KEY", "secret")
+	t.Setenv("HOLYARRS_PLUGIN_SETTING_DOWNLOAD_DIR", "/")
+	t.Setenv("HOLYARRS_PLUGIN_DATA", t.TempDir())
+	p, err := configured()
+	if err != nil || p.downloadDir != "/" {
+		t.Fatalf("configuration: %+v, %v", p, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, hook := range []string{"releases", "downloader"} {
+		wg.Add(1)
+		go func() { defer wg.Done(); p.poll(ctx, hook) }()
+	}
+	for i := 0; i < 2; i++ {
+		select {
+		case answer := <-answers:
+			if answer["error"] != nil || len(answer["data"]) == 0 {
+				t.Errorf("hook answer: %s", answer)
+			}
+		case <-time.After(5 * time.Second):
+			t.Error("hook did not answer")
+		}
+	}
+	cancel()
+	done := make(chan struct{})
+	go func() { wg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(5 * time.Second):
+		t.Fatal("polls did not stop")
+	}
+}
+
+func TestArtistAliasRetryWhenAlbumFindsNothing(t *testing.T) {
+	var mu sync.Mutex
+	texts := map[string]string{} // search id -> text
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "POST":
+			var in map[string]any
+			json.NewDecoder(r.Body).Decode(&in)
+			texts[fmt.Sprint(in["id"])] = fmt.Sprint(in["searchText"])
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			if texts[strings.Split(r.URL.Path, "/")[4]] != "Dos Minutos" {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Music\\Dos Minutos\\Valentin Alsina\\01.flac","size":100}]}]`)
+		default:
+			fmt.Fprint(w, `{"state":"Completed"}`)
+		}
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	p.aliases = parseAliases(" 2 minutos = Dos Minutos, 2 Minutos ; bad ; = x")
+	result, err := p.release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=2+Minutos&album=2%27"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(result.(feedAnswer).Body)
+	got := []string{}
+	for _, v := range texts {
+		got = append(got, v)
+	}
+	sort.Strings(got)
+	// "2 Minutos" appears once: the duplicate alias is skipped.
+	if !reflect.DeepEqual(got, []string{"2 Minutos", "2 Minutos 2'", "2'", "Dos Minutos"}) || strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Dos Minutos - Valentin Alsina [FLAC]") {
+		t.Fatalf("searches %q, feed %s", got, body)
+	}
+	if len(p.aliases) != 1 {
+		t.Fatalf("aliases %v", p.aliases)
+	}
+}
+
+func TestSearchTermsDropSymbolOnlyWords(t *testing.T) {
+	for in, want := range map[string]string{
+		"Depeche Mode Speak & Spell": "Depeche Mode Speak Spell",
+		"Artist - Album + Live / ½":  "Artist Album Live ½",
+		"2 Minutos 2'":               "2 Minutos 2'",
+		"AC/DC Back in Black":        "AC/DC Back in Black",
+	} {
+		if got := searchTerms(in); got != want {
+			t.Errorf("searchTerms(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestAlbumOnlyRetryKeepsArtistFilter(t *testing.T) {
+	var mu sync.Mutex
+	texts := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "POST":
+			var in map[string]any
+			json.NewDecoder(r.Body).Decode(&in)
+			texts[fmt.Sprint(in["id"])] = fmt.Sprint(in["searchText"])
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			if texts[strings.Split(r.URL.Path, "/")[4]] != "Speak And Spell" {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
+		default:
+			fmt.Fprint(w, `{"state":"Completed"}`)
+		}
+	}))
+	defer srv.Close()
+	result, err := testPlugin(t, srv).release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Depeche+Mode&album=Speak+And+Spell"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(result.(feedAnswer).Body)
+	if strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Depeche Mode - Speak and Spell (Deluxe) [FLAC]") {
+		t.Fatalf("feed %s", body)
+	}
+}
+
+func TestAlbumOnlyFirstSearchKeepsArtistFilter(t *testing.T) {
+	var mu sync.Mutex
+	texts := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "POST":
+			var in map[string]any
+			json.NewDecoder(r.Body).Decode(&in)
+			texts[fmt.Sprint(in["id"])] = fmt.Sprint(in["searchText"])
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			if texts[strings.Split(r.URL.Path, "/")[4]] != "Speak And Spell" {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
+		default:
+			fmt.Fprint(w, `{"state":"Completed"}`)
+		}
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	p.albumOnly = true
+	result, err := p.release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Depeche+Mode&album=Speak+And+Spell"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(result.(feedAnswer).Body)
+	if len(texts) != 1 {
+		t.Fatalf("album-only should need one search, got %v", texts)
+	}
+	if strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Depeche Mode - Speak and Spell (Deluxe) [FLAC]") {
+		t.Fatalf("feed %s", body)
+	}
+}

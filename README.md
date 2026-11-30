@@ -1,0 +1,107 @@
+# Soulseek (slskd) for HolyArrs
+
+A standalone, dependency-free Go plugin providing a music source and downloader.
+slskd runs separately; this plugin only uses its HTTP API. No changes to HolyArrs
+core are needed. This is a development version, not a published catalog plugin.
+
+## Requirements
+
+- Linux HolyArrs 1.3.11+ with developer plugins enabled.
+- slskd **0.26.2+**, connected to Soulseek, with an API key permitting read/write.
+  This plugin uses the batch API, not the older per-user enqueue endpoint.
+- slskd's completed-download directory mounted into HolyArrs, with read access.
+  Keep slskd transfer history until HolyArrs has imported the downloads.
+- Go 1.23+ to build. There are no external Go dependencies or `go.sum`.
+
+## Build and install locally
+
+From this folder:
+
+```sh
+./build.sh
+```
+
+It runs `go vet` and `go test -race`, then builds `build/{amd64,arm64,armv7}/plugin`
+next to a copy of `holyarrs-plugin.json` whose version carries the binary's short
+sha256 (e.g. `0.1.1-199b1704`), so the plugin page shows which build is installed.
+
+On the HolyArrs server, enable **Plugins → Add → Build with code → Developer
+mode**. Copy both files from the matching `build/<arch>/` folder into
+`<config>/plugins/_dev/slskd/` (usually `/config/plugins/_dev/slskd/` in Docker).
+Copy real files, not symlinks. Choose **Install from folder**, approve the source
+and downloader permissions, and use **Reload** after rebuilding.
+
+In this plugin's server access settings, approve your slskd hostname **and port**,
+such as `slskd:5030`. Use that hostname in the URL, rather than a raw IP.
+No outside host or filesystem grant is declared: HolyArrs reads download files
+itself, and the plugin writes only its own state directory.
+
+Set:
+
+| Setting | Example | Meaning |
+|---|---|---|
+| slskd URL | `http://slskd:5030` | Server root URL, including any reverse proxy path prefix |
+| slskd API key | entered in the secret setting | Read/write API key; never put it in the URL |
+| Completed-download directory | `/downloads` | The absolute `directories.downloads` path **inside slskd** |
+
+Add a **Source** using `plugin://slskd` and download type **soulseek**, with music
+category **3000**. Enable album searches and disable feed checks. Add a
+**Downloader** of kind **Plugin**, address `plugin://slskd`, and the same download
+type. Use a category such as `music` consistently. Initially select results by
+hand; this plugin cannot prove that a peer's album is complete.
+
+If `/downloads` inside slskd is `/mnt/slskd` inside HolyArrs, set a downloader path
+pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
+`/downloads/holyarrs/<batch UUID>/`; HolyArrs imports and names its files normally.
+
+## Behavior and limits
+
+- Searches collect results for up to roughly 18 seconds, bounded by the source
+  hook deadline. Only matching audio files are included, grouped by peer, folder
+  and format. Locked/private search results are not included.
+- Searches are left in slskd's search list; remove them there when you no longer need them.
+- **Search album name only** (on by default) searches Soulseek for the album alone
+  and keeps only folders whose path also contains the artist and album words.
+  Some peers miss artist + album queries; this finds them without loose matches.
+  Turn it off to search artist + album first.
+- If the first search finds nothing, the plugin searches, in parallel, the
+  album alone (kept only when the folder path also has the artist), the
+  artist alone and each name in the **Artist aliases** setting
+  (`2 Minutos = Dos Minutos; Los Fabulosos Cadillacs = Fabulosos Cadillacs`),
+  returning all of those folders. Pick the right album by hand.
+- `CD1`, `Disc 2` and similar folders are grouped with their parent album.
+  slskd flattens a batch's destination, so albums with colliding track filenames
+  are omitted rather than risking an overwrite. Different formats stay separate.
+- Results carry the peer folder's name and format, without guessing a bitrate,
+  release year or verified track count. Covers and non-audio sidecars are omitted.
+- Offers remain available for up to 30 days, capped at 2,000. Expired results need
+  a fresh search. Download records retain their selected files independently.
+- A durable local record is written **before** enqueueing. Every album has a
+  unique slskd batch and destination. Repeated adds and lost responses recover
+  that batch instead of queueing another. Back up `HOLYARRS_PLUGIN_DATA/state.json`;
+  losing it loses ownership and recovery information for existing downloads.
+- An album finishes only when every selected transfer succeeds. A missing or
+  rejected file fails the album instead of silently importing a partial batch.
+  slskd's scheduled retries remain queued; permanent failures need attention in
+  slskd. Peer reselection is manual.
+- Removing with **Keep files** cancels/removes only transfers in the recorded
+  batch. It preserves downloaded files. Removal with file deletion and per-album
+  pause/resume are explicitly unsupported, because the API does not safely
+  provide those operations here. A removal interrupted by a restart can be
+  repeated to finish it.
+- AcoustID matching, full decode/corruption scans, browse-based completeness
+  checks, and automatic fallback to other peers are outside this first version.
+
+Before using unattended, test a real album through search, grab, plugin restart,
+completion and import on your server. Automated tests use HTTP fixtures; they
+cannot exercise your Soulseek peers, Docker mounts or the kernel sandbox.
+
+## Publishing
+
+The manifest currently points to this fork and the plugin lives at
+`plugins/slskd`. It can be moved intact into a dedicated repository. Before
+submitting to the HolyArrs plugin catalog, choose the final public repository,
+tag a tested version and run that catalog's schema/build checks. Publishing and signing are separate
+from developer installation; nothing here creates a repository, tag or PR.
+
+Licensed under AGPL-3.0-only; see `LICENSE`.

@@ -343,6 +343,25 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 		if collision || len(unique) == 0 || len(unique) > 1000 || !containsWords(textSeen, text) {
 			continue
 		}
+		var match []remoteFile
+		for _, f := range unique {
+			if containsWords(remoteName(f.Filename), text) {
+				match = append(match, f)
+			}
+		}
+		// A few matching files in a folder of others (a single, or one track in a
+		// mix folder) are offered alone, so a grab does not take the whole folder.
+		if len(match) > 0 && 2*len(match) < len(unique) {
+			for _, f := range match {
+				name := remoteName(f.Filename)
+				title := strings.TrimSuffix(path.Base(name), path.Ext(name))
+				if artist != "" && !containsWords(title, artist) {
+					title = artist + " - " + title
+				}
+				out = append(out, offer{Username: o.Username, Title: title + " [" + audioFormat(name) + "]", Created: o.Created, Files: []remoteFile{f}})
+			}
+			continue
+		}
 		o.Files = unique
 		out = append(out, o)
 	}

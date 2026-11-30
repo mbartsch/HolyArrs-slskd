@@ -72,6 +72,10 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   the plugin logs `releases answer failed: server returned HTTP 404`. Stay under 60
   seconds, the longest HolyArrs waits for a plugin answer.
 - `CD1`, `Disc 2` and similar folders are grouped with their parent album.
+- When only a few files in a folder match the search (a single, or one track in a
+  folder of other music), each is offered alone, titled from its file name, instead of
+  the whole folder. HolyArrs sends no track names, so this covers singles, whose album
+  name is the track title, not one missing track of a bigger album.
   slskd flattens a batch's destination, so albums with colliding track filenames
   are omitted rather than risking an overwrite. Different formats stay separate.
 - Results carry the peer folder's name and format, without guessing a bitrate,

@@ -641,3 +641,23 @@ func TestParallelRetriesAreCreatedOneAtATime(t *testing.T) {
 		t.Fatalf("searches %q, want %q", texts, want)
 	}
 }
+
+// A single (or one track) in a folder of other music is offered alone, not as the folder.
+func TestSingleFileInMixedFolderIsOfferedAlone(t *testing.T) {
+	files := []remoteFile{
+		{`Music\Various\Depeche Mode - Black Celebration.mp3`, 100},
+		{`Music\Various\Other Band - Song One.mp3`, 100},
+		{`Music\Various\Other Band - Song Two.mp3`, 100},
+		{`Music\Depeche Mode\Black Celebration\01 Black Celebration.flac`, 100}, // the album folder stays whole
+		{`Music\Depeche Mode\Black Celebration\02 Fly on the Windscreen.flac`, 100},
+	}
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: files}}, "Depeche Mode", "Depeche Mode Black Celebration")
+	got := map[string]int{}
+	for _, o := range offers {
+		got[o.Title] = len(o.Files)
+	}
+	want := map[string]int{"Depeche Mode - Black Celebration [MP3]": 1, "Depeche Mode - Black Celebration [FLAC]": 2}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("offers %v, want %v", got, want)
+	}
+}

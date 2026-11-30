@@ -136,7 +136,9 @@ func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, err
 	id := uuid()
 	// slskd hands searchTimeout to Soulseek.NET as milliseconds (despite its docs saying seconds):
 	// the search ends this long after the last response.
+	p.creating.Lock()
 	_, err := p.slskd.call(ctx, "POST", "/api/v0/searches", map[string]any{"id": id, "searchText": searchTerms(text), "searchTimeout": 15000, "responseLimit": 100, "fileLimit": 10000}, nil)
+	p.creating.Unlock()
 	if err != nil {
 		return nil, err
 	}

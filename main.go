@@ -25,6 +25,9 @@ type plugin struct {
 	store       *store
 	downloadDir string
 	aliases     map[string][]string // lowercased artist -> other names peers use
+	// creating is held while slskd creates a search: it answers 429 to a search
+	// created while another is being created, so retries in parallel lost all but one.
+	creating sync.Mutex
 }
 
 func main() {

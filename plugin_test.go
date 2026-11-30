@@ -600,3 +600,44 @@ func TestAlbumOnlyRetryKeepsArtistFilter(t *testing.T) {
 		t.Fatalf("feed %s", body)
 	}
 }
+
+// slskd answers 429 to a search created while another is being created
+// (seen live: "Black Celebration" was lost next to the "Depeche Mode" retry).
+func TestParallelRetriesAreCreatedOneAtATime(t *testing.T) {
+	var mu sync.Mutex
+	creating := false
+	texts := []string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "POST":
+			mu.Lock()
+			if creating {
+				mu.Unlock()
+				w.WriteHeader(http.StatusTooManyRequests)
+				return
+			}
+			creating = true
+			var in map[string]any
+			json.NewDecoder(r.Body).Decode(&in)
+			texts = append(texts, fmt.Sprint(in["searchText"]))
+			mu.Unlock()
+			time.Sleep(50 * time.Millisecond)
+			mu.Lock()
+			creating = false
+			mu.Unlock()
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			fmt.Fprint(w, `[]`)
+		default:
+			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
+		}
+	}))
+	defer srv.Close()
+	if _, err := testPlugin(t, srv).release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Depeche+Mode&album=Black+Celebration"})); err != nil {
+		t.Fatal(err)
+	}
+	sort.Strings(texts)
+	if want := []string{"Black Celebration", "Depeche Mode", "Depeche Mode Black Celebration"}; !reflect.DeepEqual(texts, want) {
+		t.Fatalf("searches %q, want %q", texts, want)
+	}
+}

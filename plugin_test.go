@@ -78,7 +78,7 @@ func TestSourceContractSearchAndDescriptor(t *testing.T) {
 		case r.Method == "POST" && r.URL.Path == "/api/v0/searches":
 			var in map[string]any
 			json.NewDecoder(r.Body).Decode(&in)
-			if in["searchText"] != "Artist Album" || in["searchTimeout"] != float64(5) {
+			if in["searchText"] != "Artist Album" || in["searchTimeout"] != float64(8000) {
 				t.Errorf("search request: %+v", in)
 			}
 			fmt.Fprint(w, `{}`)
@@ -88,7 +88,7 @@ func TestSourceContractSearchAndDescriptor(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/responses"):
 			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Music\\Artist\\Album\\01.flac","size":100}]}]`)
 		default:
-			fmt.Fprint(w, `{"state":"Completed, TimedOut","isComplete":true}`)
+			fmt.Fprint(w, `{"state":"Completed, TimedOut","isComplete":true,"endedAt":"2026-11-30T14:00:00Z"}`)
 		}
 	}))
 	defer srv.Close()
@@ -498,7 +498,7 @@ func TestArtistAliasRetryWhenAlbumFindsNothing(t *testing.T) {
 			}
 			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Music\\Dos Minutos\\Valentin Alsina\\01.flac","size":100}]}]`)
 		default:
-			fmt.Fprint(w, `{"state":"Completed"}`)
+			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
 		}
 	}))
 	defer srv.Close()
@@ -555,7 +555,7 @@ func TestAlbumOnlyRetryKeepsArtistFilter(t *testing.T) {
 			}
 			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
 		default:
-			fmt.Fprint(w, `{"state":"Completed"}`)
+			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
 		}
 	}))
 	defer srv.Close()
@@ -588,7 +588,7 @@ func TestAlbumOnlyFirstSearchKeepsArtistFilter(t *testing.T) {
 			}
 			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
 		default:
-			fmt.Fprint(w, `{"state":"Completed"}`)
+			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
 		}
 	}))
 	defer srv.Close()
@@ -604,5 +604,37 @@ func TestAlbumOnlyFirstSearchKeepsArtistFilter(t *testing.T) {
 	}
 	if strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Depeche Mode - Speak and Spell (Deluxe) [FLAC]") {
 		t.Fatalf("feed %s", body)
+	}
+}
+
+// slskd sets Completed before it saves the responses; only endedAt shows they are saved.
+func TestSearchWaitsForSavedResponses(t *testing.T) {
+	var mu sync.Mutex
+	polls := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "POST":
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			if polls < 3 {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Music\\Artist\\Album\\01.flac","size":100}]}]`)
+		default:
+			polls++
+			if polls < 3 {
+				fmt.Fprint(w, `{"state":"Completed, TimedOut","endedAt":null}`)
+				return
+			}
+			fmt.Fprint(w, `{"state":"Completed, TimedOut","endedAt":"2026-11-30T14:00:00Z"}`)
+		}
+	}))
+	defer srv.Close()
+	r, err := testPlugin(t, srv).search(context.Background(), "Artist Album")
+	if err != nil || len(r) != 1 || polls != 3 {
+		t.Fatalf("responses %v, polls %d, err %v", r, polls, err)
 	}
 }

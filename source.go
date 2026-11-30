@@ -138,24 +138,39 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 
 func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, error) {
 	id := uuid()
-	_, err := p.slskd.call(ctx, "POST", "/api/v0/searches", map[string]any{"id": id, "searchText": searchTerms(text), "searchTimeout": 5, "responseLimit": 100, "fileLimit": 10000}, nil)
+	// slskd hands searchTimeout to Soulseek.NET as milliseconds (despite its docs saying seconds):
+	// the search ends this long after the last response.
+	_, err := p.slskd.call(ctx, "POST", "/api/v0/searches", map[string]any{"id": id, "searchText": searchTerms(text), "searchTimeout": 8000, "responseLimit": 100, "fileLimit": 10000}, nil)
 	if err != nil {
 		return nil, err
 	}
 	// Searches stay in slskd so the owner can see them there.
-	deadline := time.Now().Add(18 * time.Second)
-	for time.Now().Before(deadline) {
+	// slskd marks a search Completed before saving its responses; endedAt is saved with them.
+	// Two rounds (first search, then retries) must fit the 45s hook deadline.
+	ended := func() (bool, error) {
+		var s struct {
+			EndedAt *string `json:"endedAt"`
+		}
+		_, err := p.slskd.call(ctx, "GET", "/api/v0/searches/"+id, nil, &s)
+		return s.EndedAt != nil, err
+	}
+	done := false
+	for deadline, cancelled := time.Now().Add(15*time.Second), false; !done; {
+		if time.Now().After(deadline) {
+			if cancelled {
+				break // return whatever slskd has saved
+			}
+			// Stopping the search makes slskd save the responses collected so far.
+			if _, err := p.slskd.call(ctx, "PUT", "/api/v0/searches/"+id, nil, nil); err != nil {
+				return nil, err
+			}
+			deadline, cancelled = time.Now().Add(4*time.Second), true
+		}
 		if !sleep(ctx, time.Second) {
 			return nil, ctx.Err()
 		}
-		var s struct {
-			State string `json:"state"`
-		}
-		if _, err := p.slskd.call(ctx, "GET", "/api/v0/searches/"+id, nil, &s); err != nil {
+		if done, err = ended(); err != nil {
 			return nil, err
-		}
-		if strings.Contains(s.State, "Completed") || strings.Contains(s.State, "TimedOut") {
-			break
 		}
 	}
 	var responses []searchResponse

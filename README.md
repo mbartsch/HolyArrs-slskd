@@ -56,8 +56,8 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
 
 ## Behavior and limits
 
-- Searches collect results for up to roughly 18 seconds, bounded by the source
-  hook deadline. Only matching audio files are included, grouped by peer, folder
+- Each search ends 8 seconds after the last peer response, or is stopped at
+  about 15 seconds; the plugin then waits until slskd has saved the responses. Only matching audio files are included, grouped by peer, folder
   and format. Locked/private search results are not included.
 - Searches are left in slskd's search list; remove them there when you no longer need them.
 - **Search album name only** (on by default) searches Soulseek for the album alone

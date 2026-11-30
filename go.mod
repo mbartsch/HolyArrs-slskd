@@ -1,3 +1,3 @@
-module github.com/HolyArrs/HolyArrs-Plugins/plugins/slskd
+module github.com/mbartsch/HolyArrs-slskd
 
 go 1.23.0

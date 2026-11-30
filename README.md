@@ -15,9 +15,11 @@ core are needed. This is a development version, not a published catalog plugin.
 
 ## Build and install locally
 
-From this folder:
+Clone this repository and build from its root:
 
 ```sh
+git clone https://github.com/mbartsch/HolyArrs-slskd.git
+cd HolyArrs-slskd
 ./build.sh
 ```
 
@@ -104,10 +106,9 @@ cannot exercise your Soulseek peers, Docker mounts or the kernel sandbox.
 
 ## Publishing
 
-The manifest currently points to this fork and the plugin lives at
-`plugins/slskd`. It can be moved intact into a dedicated repository. Before
-submitting to the HolyArrs plugin catalog, choose the final public repository,
-tag a tested version and run that catalog's schema/build checks. Publishing and signing are separate
-from developer installation; nothing here creates a repository, tag or PR.
+Source and issue reports live at [mbartsch/HolyArrs-slskd](https://github.com/mbartsch/HolyArrs-slskd).
+Before submitting to the HolyArrs plugin catalog, tag a tested version and run
+that catalog's schema/build checks. Publishing and signing are separate from
+developer installation.
 
 Licensed under AGPL-3.0-only; see `LICENSE`.

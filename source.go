@@ -75,15 +75,16 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 		if len(text) > 500 {
 			return nil, errors.New("search text is too long")
 		}
-		artist := strings.TrimSpace(q.Get("artist"))
+		artist, album := strings.TrimSpace(q.Get("artist")), strings.TrimSpace(q.Get("album"))
 		responses, err := p.search(ctx, text)
 		if err != nil {
 			return nil, err
 		}
 		offers = groupOffers(responses, artist, text)
-		// Retry in parallel with the artist and its aliases alone (2 Minutos vs Dos Minutos).
+		// Nothing found: retry in parallel with the album alone, still filtered by artist + album
+		// over the whole folder path, and with the artist and its aliases alone (2 Minutos vs Dos Minutos).
 		if len(offers) == 0 && artist != "" {
-			var retries []retry
+			retries := []retry{{album, artist, text}}
 			for _, name := range append([]string{artist}, p.aliases[strings.ToLower(artist)]...) {
 				retries = append(retries, retry{name, name, name})
 			}
@@ -135,7 +136,7 @@ func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, err
 	id := uuid()
 	// slskd hands searchTimeout to Soulseek.NET as milliseconds (despite its docs saying seconds):
 	// the search ends this long after the last response.
-	_, err := p.slskd.call(ctx, "POST", "/api/v0/searches", map[string]any{"id": id, "searchText": searchTerms(text), "searchTimeout": 8000, "responseLimit": 100, "fileLimit": 10000}, nil)
+	_, err := p.slskd.call(ctx, "POST", "/api/v0/searches", map[string]any{"id": id, "searchText": searchTerms(text), "searchTimeout": 15000, "responseLimit": 100, "fileLimit": 10000}, nil)
 	if err != nil {
 		return nil, err
 	}

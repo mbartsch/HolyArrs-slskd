@@ -78,7 +78,7 @@ func TestSourceContractSearchAndDescriptor(t *testing.T) {
 		case r.Method == "POST" && r.URL.Path == "/api/v0/searches":
 			var in map[string]any
 			json.NewDecoder(r.Body).Decode(&in)
-			if in["searchText"] != "Artist Album" || in["searchTimeout"] != float64(8000) {
+			if in["searchText"] != "Artist Album" || in["searchTimeout"] != float64(15000) {
 				t.Errorf("search request: %+v", in)
 			}
 			fmt.Fprint(w, `{}`)
@@ -515,7 +515,7 @@ func TestArtistAliasRetryWhenAlbumFindsNothing(t *testing.T) {
 	}
 	sort.Strings(got)
 	// "2 Minutos" appears once: the duplicate alias is skipped.
-	if !reflect.DeepEqual(got, []string{"2 Minutos", "2 Minutos 2'", "Dos Minutos"}) || strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Dos Minutos - Valentin Alsina [FLAC]") {
+	if !reflect.DeepEqual(got, []string{"2 Minutos", "2 Minutos 2'", "2'", "Dos Minutos"}) || strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Dos Minutos - Valentin Alsina [FLAC]") {
 		t.Fatalf("searches %q, feed %s", got, body)
 	}
 	if len(p.aliases) != 1 {
@@ -565,5 +565,38 @@ func TestSearchWaitsForSavedResponses(t *testing.T) {
 	r, err := testPlugin(t, srv).search(context.Background(), "Artist Album")
 	if err != nil || len(r) != 1 || polls != 3 {
 		t.Fatalf("responses %v, polls %d, err %v", r, polls, err)
+	}
+}
+
+func TestAlbumOnlyRetryKeepsArtistFilter(t *testing.T) {
+	var mu sync.Mutex
+	texts := map[string]string{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch {
+		case r.Method == "POST":
+			var in map[string]any
+			json.NewDecoder(r.Body).Decode(&in)
+			texts[fmt.Sprint(in["id"])] = fmt.Sprint(in["searchText"])
+			fmt.Fprint(w, `{}`)
+		case strings.HasSuffix(r.URL.Path, "/responses"):
+			if texts[strings.Split(r.URL.Path, "/")[4]] != "Speak And Spell" {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
+		default:
+			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
+		}
+	}))
+	defer srv.Close()
+	result, err := testPlugin(t, srv).release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Depeche+Mode&album=Speak+And+Spell"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(result.(feedAnswer).Body)
+	if strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Depeche Mode - Speak and Spell (Deluxe) [FLAC]") {
+		t.Fatalf("feed %s", body)
 	}
 }

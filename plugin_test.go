@@ -515,7 +515,7 @@ func TestArtistAliasRetryWhenAlbumFindsNothing(t *testing.T) {
 	}
 	sort.Strings(got)
 	// "2 Minutos" appears once: the duplicate alias is skipped.
-	if !reflect.DeepEqual(got, []string{"2 Minutos", "2 Minutos 2'", "2'", "Dos Minutos"}) || strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Dos Minutos - Valentin Alsina [FLAC]") {
+	if !reflect.DeepEqual(got, []string{"2 Minutos", "2 Minutos 2'", "Dos Minutos"}) || strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Dos Minutos - Valentin Alsina [FLAC]") {
 		t.Fatalf("searches %q, feed %s", got, body)
 	}
 	if len(p.aliases) != 1 {
@@ -533,77 +533,6 @@ func TestSearchTermsDropSymbolOnlyWords(t *testing.T) {
 		if got := searchTerms(in); got != want {
 			t.Errorf("searchTerms(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestAlbumOnlyRetryKeepsArtistFilter(t *testing.T) {
-	var mu sync.Mutex
-	texts := map[string]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == "POST":
-			var in map[string]any
-			json.NewDecoder(r.Body).Decode(&in)
-			texts[fmt.Sprint(in["id"])] = fmt.Sprint(in["searchText"])
-			fmt.Fprint(w, `{}`)
-		case strings.HasSuffix(r.URL.Path, "/responses"):
-			if texts[strings.Split(r.URL.Path, "/")[4]] != "Speak And Spell" {
-				fmt.Fprint(w, `[]`)
-				return
-			}
-			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
-		default:
-			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
-		}
-	}))
-	defer srv.Close()
-	result, err := testPlugin(t, srv).release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Depeche+Mode&album=Speak+And+Spell"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(result.(feedAnswer).Body)
-	if strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Depeche Mode - Speak and Spell (Deluxe) [FLAC]") {
-		t.Fatalf("feed %s", body)
-	}
-}
-
-func TestAlbumOnlyFirstSearchKeepsArtistFilter(t *testing.T) {
-	var mu sync.Mutex
-	texts := map[string]string{}
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mu.Lock()
-		defer mu.Unlock()
-		switch {
-		case r.Method == "POST":
-			var in map[string]any
-			json.NewDecoder(r.Body).Decode(&in)
-			texts[fmt.Sprint(in["id"])] = fmt.Sprint(in["searchText"])
-			fmt.Fprint(w, `{}`)
-		case strings.HasSuffix(r.URL.Path, "/responses"):
-			if texts[strings.Split(r.URL.Path, "/")[4]] != "Speak And Spell" {
-				fmt.Fprint(w, `[]`)
-				return
-			}
-			fmt.Fprint(w, `[{"username":"a","files":[{"filename":"Music\\Depeche Mode\\Speak and Spell (Deluxe)\\01.flac","size":100}]},{"username":"b","files":[{"filename":"Music\\Other Band\\Speak and Spell\\01.flac","size":100}]}]`)
-		default:
-			fmt.Fprint(w, `{"state":"Completed","endedAt":"2026-11-30T14:00:00Z"}`)
-		}
-	}))
-	defer srv.Close()
-	p := testPlugin(t, srv)
-	p.albumOnly = true
-	result, err := p.release(context.Background(), request("fetch", feedCall{"GET", "/api", "t=music&artist=Depeche+Mode&album=Speak+And+Spell"}))
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := string(result.(feedAnswer).Body)
-	if len(texts) != 1 {
-		t.Fatalf("album-only should need one search, got %v", texts)
-	}
-	if strings.Count(body, "<item>") != 1 || !strings.Contains(body, "Depeche Mode - Speak and Spell (Deluxe) [FLAC]") {
-		t.Fatalf("feed %s", body)
 	}
 }
 

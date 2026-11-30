@@ -57,15 +57,11 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
 ## Behavior and limits
 
 - Each search ends 8 seconds after the last peer response, or is stopped at
-  about 15 seconds; the plugin then waits until slskd has saved the responses. Only matching audio files are included, grouped by peer, folder
-  and format. Locked/private search results are not included.
+  about 15 seconds; the plugin then waits until slskd has saved the responses.
+  Only matching audio files are included, grouped by peer, folder and format.
+  Locked/private search results are not included.
 - Searches are left in slskd's search list; remove them there when you no longer need them.
-- **Search album name only** (on by default) searches Soulseek for the album alone
-  and keeps only folders whose path also contains the artist and album words.
-  Some peers miss artist + album queries; this finds them without loose matches.
-  Turn it off to search artist + album first.
-- If the first search finds nothing, the plugin searches, in parallel, the
-  album alone (kept only when the folder path also has the artist), the
+- If the artist + album search finds nothing, the plugin searches, in parallel, the
   artist alone and each name in the **Artist aliases** setting
   (`2 Minutos = Dos Minutos; Los Fabulosos Cadillacs = Fabulosos Cadillacs`),
   returning all of those folders. Pick the right album by hand.

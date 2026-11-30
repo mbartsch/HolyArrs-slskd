@@ -31,7 +31,6 @@
     {"key": "url", "label": "slskd URL", "type": "text", "help": "For example http://slskd:5030. Approve the same hostname and port under server access."},
     {"key": "api_key", "label": "slskd API key", "type": "secret", "help": "A slskd API key with read/write access. Never use a read-only key."},
     {"key": "download_dir", "label": "Completed-download directory", "type": "text", "help": "Absolute Linux path configured as directories.downloads in slskd, for example /downloads."},
-    {"key": "artist_aliases", "label": "Artist aliases", "type": "text", "help": "Other names peers use, tried when a search finds nothing. Format: Artist = Alias, Alias; Artist = Alias"},
-    {"key": "album_only", "label": "Search album name only", "type": "toggle", "default": "true", "help": "Search Soulseek for the album name alone and keep only folders whose path also has the artist. Finds peers that miss artist + album searches."}
+    {"key": "artist_aliases", "label": "Artist aliases", "type": "text", "help": "Other names peers use, tried when a search finds nothing. Format: Artist = Alias, Alias; Artist = Alias"}
   ]
 }

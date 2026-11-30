@@ -25,7 +25,6 @@ type plugin struct {
 	store       *store
 	downloadDir string
 	aliases     map[string][]string // lowercased artist -> other names peers use
-	albumOnly   bool                // search the album alone first, filtering by artist locally
 }
 
 func main() {
@@ -67,7 +66,7 @@ func configured() (*plugin, error) {
 		return nil, err
 	}
 	client := &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), albumOnly: setting("ALBUM_ONLY") == "true"}, nil
+	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES"))}, nil
 }
 
 // parseAliases reads "Artist = Alias, Alias; Artist = Alias".

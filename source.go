@@ -75,24 +75,19 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 		if len(text) > 500 {
 			return nil, errors.New("search text is too long")
 		}
-		artist, album := strings.TrimSpace(q.Get("artist")), strings.TrimSpace(q.Get("album"))
-		first := text
-		if p.albumOnly && artist != "" && album != "" {
-			first = album // still filtered by artist + album over the whole path below
-		}
-		responses, err := p.search(ctx, first)
+		artist := strings.TrimSpace(q.Get("artist"))
+		responses, err := p.search(ctx, text)
 		if err != nil {
 			return nil, err
 		}
 		offers = groupOffers(responses, artist, text)
-		// Retry in parallel: artist + album, the album alone filtered the same way (some peers miss
-		// artist + album queries), and the artist and its aliases alone (2 Minutos vs Dos Minutos).
+		// Retry in parallel with the artist and its aliases alone (2 Minutos vs Dos Minutos).
 		if len(offers) == 0 && artist != "" {
-			retries := []retry{{text, artist, text}, {album, artist, text}}
+			var retries []retry
 			for _, name := range append([]string{artist}, p.aliases[strings.ToLower(artist)]...) {
 				retries = append(retries, retry{name, name, name})
 			}
-			if offers, err = p.searchRetries(ctx, first, retries); err != nil {
+			if offers, err = p.searchRetries(ctx, text, retries); err != nil {
 				return nil, err
 			}
 		}

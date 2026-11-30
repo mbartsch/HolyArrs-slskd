@@ -1,7 +1,7 @@
 {
   "id": "slskd",
   "name": "Soulseek (slskd)",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "author": "mbartsch",
   "description": "Search for music albums on Soulseek and download them through your slskd server.",
   "long_description": "Adds a music source and downloader using an existing slskd 0.26.2 or newer server. Groups audio files by peer, album folder and format. HolyArrs imports completed albums using its normal music importer. Requires a shared completed-download folder. Does not verify album completeness or audio fingerprints.",

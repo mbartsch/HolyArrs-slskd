@@ -142,7 +142,8 @@ func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, err
 	}
 	// Searches stay in slskd so the owner can see them there.
 	// slskd marks a search Completed before saving its responses; endedAt is saved with them.
-	// Two rounds (first search, then retries) must fit the 45s hook deadline.
+	// One round takes up to ~19s, so two rounds (first search, then retries) need ~40s:
+	// more than HolyArrs' default 30s Source timeout. The Source needs timeout_ms 55000 (see README).
 	ended := func() (bool, error) {
 		var s struct {
 			EndedAt *string `json:"endedAt"`

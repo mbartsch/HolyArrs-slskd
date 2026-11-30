@@ -54,7 +54,7 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		if _, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads", nil, nil); err != nil {
 			return nil, err
 		}
-		return map[string]string{"version": "slskd plugin 0.1.1"}, nil
+		return map[string]string{"version": "slskd plugin 0.1.2"}, nil
 	}
 	var in struct {
 		ID          string `json:"id"`

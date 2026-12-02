@@ -32,19 +32,32 @@ type plugin struct {
 }
 
 func main() {
+	defer logCriticalPanic("main")
+	log.Printf("INFO %s plugin starting", pluginID)
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	p, err := configured()
 	if err != nil {
-		log.Print(err)
-		return
+		log.Fatalf("CRITICAL %s plugin startup failed: %v", pluginID, err)
 	}
 	var wg sync.WaitGroup
 	for _, hook := range []string{"releases", "downloader"} {
 		wg.Add(1)
-		go func() { defer wg.Done(); p.poll(ctx, hook) }()
+		go func() {
+			defer wg.Done()
+			defer logCriticalPanic(hook + " poll")
+			p.poll(ctx, hook)
+		}()
 	}
 	wg.Wait()
+}
+
+// Keep Go's crash report and exit behavior after logging the failing component.
+func logCriticalPanic(component string) {
+	if cause := recover(); cause != nil {
+		log.Printf("CRITICAL %s plugin panic in %s", pluginID, component)
+		panic(cause)
+	}
 }
 
 func configured() (*plugin, error) {
@@ -67,6 +80,10 @@ func configured() (*plugin, error) {
 	}
 	s, err := openStore(os.Getenv("HOLYARRS_PLUGIN_DATA"))
 	if err != nil {
+		var pathErr *os.PathError
+		if errors.As(err, &pathErr) {
+			return nil, errors.New("cannot access plugin state directory or state.json; check permissions and storage")
+		}
 		return nil, err
 	}
 	client := &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
@@ -138,6 +155,7 @@ func (p *plugin) poll(ctx context.Context, hook string) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
+			defer logCriticalPanic(hook + " job")
 			started := time.Now()
 			limit := 24 * time.Second
 			if hook == "releases" {

@@ -1,0 +1,139 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"sort"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+)
+
+func TestMusicSearchVariants(t *testing.T) {
+	for _, tc := range []struct {
+		album, year string
+		want        []string
+	}{
+		{"Album", "2000", []string{"Album", "Artist Album", "Artist Album 2000"}},
+		{"Album", "", []string{"Album", "Artist Album"}},
+		{"Album", "invalid", []string{"Album", "Artist Album"}},
+		{"Greatest Hits", "2000", []string{"Artist Greatest Hits", "Artist Greatest Hits 2000"}},
+		{"Live", "", []string{"Artist Live"}},
+		{"Artist", "", []string{"Artist Artist"}},
+	} {
+		t.Run(tc.album+tc.year, func(t *testing.T) {
+			var mu sync.Mutex
+			var searches []string
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				switch {
+				case r.Method == "POST":
+					var input struct {
+						SearchText string `json:"searchText"`
+					}
+					json.NewDecoder(r.Body).Decode(&input)
+					searches = append(searches, input.SearchText)
+					fmt.Fprint(w, `{}`)
+				case strings.HasSuffix(r.URL.Path, "/responses"):
+					json.NewEncoder(w).Encode([]searchResponse{{Username: "peer", Files: []remoteFile{{"Music/Artist/" + tc.album + "/01.flac", 100}}}})
+				default:
+					fmt.Fprint(w, `{"endedAt":"2026-12-01T00:00:00Z"}`)
+				}
+			}))
+			defer srv.Close()
+			query := url.Values{"t": {"music"}, "artist": {"Artist"}, "album": {tc.album}, "year": {tc.year}}
+			result, err := testPlugin(t, srv).release(context.Background(), request("fetch", feedCall{"GET", "/api", query.Encode()}))
+			if err != nil {
+				t.Fatal(err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			sort.Strings(searches)
+			if !reflect.DeepEqual(searches, tc.want) || strings.Count(string(result.(feedAnswer).Body), "<item>") != 1 {
+				t.Fatalf("searches=%q want=%q feed=%s", searches, tc.want, result.(feedAnswer).Body)
+			}
+		})
+	}
+}
+
+func TestSearchCleanupAfterCancellationOrFailure(t *testing.T) {
+	for _, mode := range []string{"cancelled", "create-failed", "responses-failed", "cleanup-failed"} {
+		t.Run(mode, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			var created atomic.Value
+			var deleted atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.Method {
+				case "POST":
+					var input struct {
+						ID string `json:"id"`
+					}
+					json.NewDecoder(r.Body).Decode(&input)
+					created.Store(input.ID)
+					if mode == "cancelled" {
+						cancel()
+					}
+					if mode == "create-failed" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					}
+					fmt.Fprint(w, `{}`)
+				case "DELETE":
+					if r.URL.Path != "/api/v0/searches/"+created.Load().(string) {
+						t.Errorf("deleted another search: %s", r.URL.Path)
+					}
+					deleted.Add(1)
+					if mode == "cleanup-failed" {
+						w.WriteHeader(http.StatusServiceUnavailable)
+					} else {
+						w.WriteHeader(http.StatusNoContent)
+					}
+				default:
+					if strings.HasSuffix(r.URL.Path, "/responses") {
+						if mode == "responses-failed" {
+							w.WriteHeader(http.StatusServiceUnavailable)
+						}
+						fmt.Fprint(w, `[]`)
+					} else {
+						fmt.Fprint(w, `{"endedAt":"2026-12-01T00:00:00Z"}`)
+					}
+				}
+			}))
+			defer srv.Close()
+			_, err := testPlugin(t, srv).search(ctx, "Artist Album")
+			if deleted.Load() != 1 {
+				t.Fatalf("cleanup requests: %d", deleted.Load())
+			}
+			if mode == "cancelled" && !errors.Is(err, context.Canceled) {
+				t.Fatalf("lost cancellation: %v", err)
+			}
+			if mode == "cleanup-failed" && err != nil {
+				t.Fatalf("cleanup lost valid results: %v", err)
+			}
+			if mode != "cleanup-failed" && err == nil {
+				t.Fatal("search failure lost")
+			}
+		})
+	}
+}
+
+func TestCommonAlbumTitles(t *testing.T) {
+	for _, title := range []string{"Greatest Hits", "Gratest Hits", "The Best Of", "Best-of 1990-2000", "The Essential Artist", "The Ultimate Collection", "Anthology", "Live", "Unplugged", "Untitled"} {
+		if !commonAlbumTitle(title) {
+			t.Errorf("common title allowed: %q", title)
+		}
+	}
+	for _, title := range []string{"Black Celebration", "Speak And Spell", "Some Cool Album", "Alive"} {
+		if commonAlbumTitle(title) {
+			t.Errorf("specific title blocked: %q", title)
+		}
+	}
+}

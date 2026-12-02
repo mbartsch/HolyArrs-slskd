@@ -15,6 +15,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -69,7 +70,7 @@ func TestGroupingAndSafePaths(t *testing.T) {
 }
 
 func TestSourceContractSearchAndDescriptor(t *testing.T) {
-	var deleted bool
+	var deleted atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-API-Key") != "secret" {
 			t.Error("missing slskd credential")
@@ -78,12 +79,12 @@ func TestSourceContractSearchAndDescriptor(t *testing.T) {
 		case r.Method == "POST" && r.URL.Path == "/api/v0/searches":
 			var in map[string]any
 			json.NewDecoder(r.Body).Decode(&in)
-			if in["searchText"] != "Artist Album" || in["searchTimeout"] != float64(15000) {
+			if (in["searchText"] != "Artist Album" && in["searchText"] != "Album") || in["searchTimeout"] != float64(15000) {
 				t.Errorf("search request: %+v", in)
 			}
 			fmt.Fprint(w, `{}`)
 		case r.Method == "DELETE":
-			deleted = true
+			deleted.Add(1)
 			w.WriteHeader(204)
 		case strings.HasSuffix(r.URL.Path, "/responses"):
 			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Music\\Artist\\Album\\01.flac","size":100}]}]`)
@@ -113,8 +114,8 @@ func TestSourceContractSearchAndDescriptor(t *testing.T) {
 	if err := xml.Unmarshal(answer.Body, &feed); err != nil {
 		t.Fatalf("RSS %s: %v", answer.Body, err)
 	}
-	if deleted || len(feed.Items) != 1 {
-		t.Fatalf("feed: %s, search deleted: %v", answer.Body, deleted)
+	if deleted.Load() != 2 || len(feed.Items) != 1 {
+		t.Fatalf("feed: %s, searches deleted: %d", answer.Body, deleted.Load())
 	}
 	item := feed.Items[0]
 	if item.Link != "plugin://slskd/get/"+item.GUID || item.Title != "Artist - Album [FLAC]" {
@@ -218,6 +219,40 @@ func seedOffer(t *testing.T, p *plugin) (string, []byte) {
 	return id, b
 }
 
+func TestListContinuesAfterJobError(t *testing.T) {
+	goodID, badID := uuid(), uuid()
+	o := offer{Username: "peer", Title: "Album", Files: []remoteFile{{"Album/01.flac", 100}}}
+	b := batch{ID: goodID, Username: o.Username, Transfers: []transfer{{ID: uuid(), BatchID: goodID, Filename: o.Files[0].Filename, Size: 100, State: "Completed, Succeeded"}}}
+	b.Options.Destination = destination(goodID)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "GET" && r.URL.Path == "/api/v0/transfers/downloads/batches/"+goodID {
+			json.NewEncoder(w).Encode(b)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	p.store.state.Jobs[goodID] = record{Offer: o, Category: "music", Sent: true}
+	p.store.state.Jobs[badID] = record{Offer: o, Category: "music"}
+	for range 2 {
+		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		jobs := map[string]downloadJob{}
+		for _, j := range answer.([]downloadJob) {
+			jobs[j.ID] = j
+		}
+		if len(jobs) != 2 || jobs[goodID].State != "finished" || jobs[goodID].Progress != 1 {
+			t.Fatalf("completed job blocked: %+v", jobs)
+		}
+		if j := jobs[badID]; j.State != "paused" || !strings.Contains(j.Detail, "HTTP 404") || j.ContentPath != "/downloads/"+destination(badID) {
+			t.Fatalf("job error hidden: %+v", j)
+		}
+	}
+}
+
 func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	f := &fakeSlskd{batches: map[string]batch{}, lostReply: true}
 	srv := httptest.NewServer(http.HandlerFunc(f.serve))
@@ -262,6 +297,9 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	if j.State != "downloading" || j.Progress != float64(200)/300 || j.Files[0].Name != "01.flac" || j.SavePath != "/downloads/holyarrs/"+id {
 		t.Fatalf("progress: %+v", j)
 	}
+	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id, "delete_files": true})); err == nil || len(f.deleted) != 0 {
+		t.Fatal("unsafe file deletion while incomplete")
+	}
 	f.mu.Lock()
 	b.Transfers[1].State = "Completed, Succeeded"
 	f.batches[id] = b
@@ -269,6 +307,17 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
 	if err != nil || answer.(downloadJob).State != "finished" || answer.(downloadJob).Progress != 1 {
 		t.Fatalf("completion: %+v, %v", answer, err)
+	}
+	s, err = openStore(filepath.Dir(p.store.path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.store = s
+	// Completion survives restart; status and removal must work without slskd.
+	srv.Close()
+	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
+	if err != nil || answer.(downloadJob).State != "finished" || answer.(downloadJob).Progress != 1 {
+		t.Fatalf("cached completion: %+v, %v", answer, err)
 	}
 	for _, op := range []string{"pause", "resume"} {
 		if _, err := p.downloader(context.Background(), request(op, map[string]string{"id": id})); err == nil {
@@ -281,13 +330,8 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id})); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.deleted) != 2 || !p.store.state.Jobs[id].Removed {
+	if len(f.deleted) != 0 || !p.store.state.Jobs[id].Removed || len(f.batches[id].Transfers) != 2 {
 		t.Fatalf("removal: %+v", f.deleted)
-	}
-	for _, endpoint := range f.deleted {
-		if !strings.HasPrefix(endpoint, "/api/v0/transfers/downloads/peer/") || !strings.HasSuffix(endpoint, "?remove=true") {
-			t.Fatalf("unsafe removal: %s", endpoint)
-		}
 	}
 	if _, err := p.downloader(context.Background(), request("get", map[string]string{"id": id})); err == nil {
 		t.Fatal("removed job returned")
@@ -546,6 +590,8 @@ func TestSearchWaitsForSavedResponses(t *testing.T) {
 		switch {
 		case r.Method == "POST":
 			fmt.Fprint(w, `{}`)
+		case r.Method == "DELETE":
+			w.WriteHeader(http.StatusNoContent)
 		case strings.HasSuffix(r.URL.Path, "/responses"):
 			if polls < 3 {
 				fmt.Fprint(w, `[]`)
@@ -659,5 +705,27 @@ func TestSingleFileInMixedFolderIsOfferedAlone(t *testing.T) {
 	want := map[string]int{"Depeche Mode - Black Celebration [MP3]": 1, "Depeche Mode - Black Celebration [FLAC]": 2}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("offers %v, want %v", got, want)
+	}
+}
+
+func TestAlbumFolderWithLeadingYear(t *testing.T) {
+	for _, folder := range []string{
+		"2000 - Some Cool Band - Some Cool Album",
+		"Some Cool Band - Some Cool Album (2000)",
+	} {
+		file := remoteFile{`Music\` + folder + `\CD1\01 Song.flac`, 100}
+		offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "Some Cool Band", "Some Cool Band Some Cool Album")
+		if len(offers) != 1 || offers[0].Title != "Some Cool Band - Some Cool Album (2000) [FLAC]" {
+			t.Fatalf("folder %q: offers %+v", folder, offers)
+		}
+		if offers[0].Files[0] != file {
+			t.Fatalf("remote file changed: %+v", offers[0].Files[0])
+		}
+	}
+	// A numeric artist name alone is not a year prefix.
+	file := remoteFile{`Music\2000 - Some Cool Album\01 Song.flac`, 100}
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "2000", "2000 Some Cool Album")
+	if len(offers) != 1 || offers[0].Title != "2000 - Some Cool Album [FLAC]" {
+		t.Fatalf("numeric artist: offers %+v", offers)
 	}
 }

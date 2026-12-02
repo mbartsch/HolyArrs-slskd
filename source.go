@@ -30,6 +30,8 @@ type searchResponse struct {
 }
 
 var discFolder = regexp.MustCompile(`(?i)^(cd|disc|disk)[ _.-]*[0-9]+$`)
+var leadingAlbumYear = regexp.MustCompile(`^([0-9]{4}) - (.+ - .+)$`)
+var searchYear = regexp.MustCompile(`^[0-9]{4}$`)
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
 func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
@@ -64,7 +66,7 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 		return nil, errors.New("invalid source query")
 	}
 	if q.Get("t") == "caps" {
-		return feedAnswer{200, "application/xml", []byte(`<?xml version="1.0"?><caps><server title="Soulseek (slskd)"/><limits max="200" default="100"/><searching><search available="yes" supportedParams="q"/><music-search available="yes" supportedParams="q,artist,album"/></searching><categories><category id="3000" name="Audio"/></categories></caps>`)}, nil
+		return feedAnswer{200, "application/xml", []byte(`<?xml version="1.0"?><caps><server title="Soulseek (slskd)"/><limits max="200" default="100"/><searching><search available="yes" supportedParams="q"/><music-search available="yes" supportedParams="q,artist,album,year"/></searching><categories><category id="3000" name="Audio"/></categories></caps>`)}, nil
 	}
 	if q.Get("t") != "search" && q.Get("t") != "music" {
 		return nil, errors.New("only music searches are supported")
@@ -76,15 +78,22 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 			return nil, errors.New("search text is too long")
 		}
 		artist, album := strings.TrimSpace(q.Get("artist")), strings.TrimSpace(q.Get("album"))
-		responses, err := p.search(ctx, text)
+		searches := []retry{{text, artist, text}}
+		if artist != "" && album != "" {
+			if year := strings.TrimSpace(q.Get("year")); searchYear.MatchString(year) {
+				searches = append([]retry{{text + " " + year, artist, text}}, searches...)
+			}
+			if !commonAlbumTitle(album) && !strings.EqualFold(strings.TrimSpace(album), strings.TrimSpace(artist)) {
+				searches = append(searches, retry{album, artist, text})
+			}
+		}
+		offers, err = p.searchRetries(ctx, "", searches)
 		if err != nil {
 			return nil, err
 		}
-		offers = groupOffers(responses, artist, text)
-		// Nothing found: retry in parallel with the album alone, still filtered by artist + album
-		// over the whole folder path, and with the artist and its aliases alone (2 Minutos vs Dos Minutos).
+		// Keep the artist/alias discovery fallback when targeted searches find nothing.
 		if len(offers) == 0 && artist != "" {
-			retries := []retry{{album, artist, text}}
+			var retries []retry
 			for _, name := range append([]string{artist}, p.aliases[strings.ToLower(artist)]...) {
 				retries = append(retries, retry{name, name, name})
 			}
@@ -132,8 +141,32 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 	return rss(items, q), nil
 }
 
+func commonAlbumTitle(album string) bool {
+	name := " " + strings.Join(words(album), " ") + " "
+	switch strings.TrimSpace(name) {
+	case "hits", "gold", "platinum", "definitive", "the album", "greatest", "the hits", "singles", "the singles":
+		return true
+	}
+	// shortcut: common titles use a fixed list; extend it when another broad title causes noisy searches.
+	for _, common := range []string{"greatest hits", "gratest hits", "best of", "very best", "the best", "greatest songs", "greatest recordings", "essential", "collection", "anthology", "compilation", "complete recordings", "complete works", "live", "unplugged", "self titled", "untitled"} {
+		if strings.Contains(name, " "+common+" ") {
+			return true
+		}
+	}
+	return false
+}
+
 func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, error) {
 	id := uuid()
+	defer func() {
+		if p.keepSearches {
+			return
+		}
+		// A failed POST may still have created the search; only clean up our own ID.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		_, _ = p.slskd.call(cleanup, "DELETE", "/api/v0/searches/"+id, nil, nil)
+	}()
 	// slskd hands searchTimeout to Soulseek.NET as milliseconds (despite its docs saying seconds):
 	// the search ends this long after the last response.
 	p.creating.Lock()
@@ -142,7 +175,6 @@ func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, err
 	if err != nil {
 		return nil, err
 	}
-	// Searches stay in slskd so the owner can see them there.
 	// slskd marks a search Completed before saving its responses; endedAt is saved with them.
 	// One round takes up to ~19s, so two rounds (first search, then retries) need ~40s:
 	// more than HolyArrs' default 30s Source timeout. The Source needs timeout_ms 55000 (see README).
@@ -310,7 +342,7 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 			key := r.Username + "\x00" + dir + "\x00" + format
 			o := groups[key]
 			if o.Username == "" {
-				title := path.Base(dir)
+				title := leadingAlbumYear.ReplaceAllString(path.Base(dir), "$2 ($1)")
 				if artist != "" && !containsWords(title, artist) {
 					title = artist + " - " + title
 				}

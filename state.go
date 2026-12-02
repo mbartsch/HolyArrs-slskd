@@ -26,13 +26,14 @@ type offer struct {
 }
 
 type record struct {
-	Offer    offer  `json:"offer"`
-	OfferID  string `json:"offer_id"`
-	Category string `json:"category"`
-	Created  int64  `json:"created"`
-	Removed  bool   `json:"removed,omitempty"`
-	Removing bool   `json:"removing,omitempty"`
-	Sent     bool   `json:"sent,omitempty"`
+	Offer     offer  `json:"offer"`
+	OfferID   string `json:"offer_id"`
+	Category  string `json:"category"`
+	Created   int64  `json:"created"`
+	Removed   bool   `json:"removed,omitempty"`
+	Removing  bool   `json:"removing,omitempty"`
+	Sent      bool   `json:"sent,omitempty"`
+	Completed bool   `json:"completed,omitempty"`
 }
 
 type state struct {

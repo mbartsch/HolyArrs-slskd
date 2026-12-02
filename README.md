@@ -45,6 +45,7 @@ Set:
 | slskd URL | `http://slskd:5030` | Server root URL, including any reverse proxy path prefix |
 | slskd API key | entered in the secret setting | Read/write API key; never put it in the URL |
 | Completed-download directory | `/downloads` | The absolute `directories.downloads` path **inside slskd** |
+| Keep searches in slskd | off | Leave plugin searches in slskd to investigate them; delete them there yourself |
 
 Add a **Source** using `plugin://slskd` and download type **soulseek**, with music
 category **3000**. Enable album searches and disable feed checks. Add a
@@ -62,10 +63,14 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   about 15 seconds; the plugin then waits until slskd has saved the responses.
   Only matching audio files are included, grouped by peer, folder and format.
   Locked/private search results are not included.
-- Searches are left in slskd's search list; remove them there when you no longer need them.
-- If the artist + album search finds nothing, the plugin searches, in parallel, the
-  album alone (kept only when the folder path also has the artist and album), the
-  artist alone and each name in the **Artist aliases** setting
+- Plugin searches are deleted from slskd after their responses are read, or when
+  a search fails or is cancelled, unless **Keep searches in slskd** is on. Saved offers and downloads are kept independently.
+- The plugin searches artist + album + year (when supplied), artist + album, and
+  album alone in parallel, merging duplicate results. Album-only searches are
+  skipped for common titles such as Greatest Hits, Best Of, collections and Live;
+  their results still must match artist + album in the file paths.
+- If those searches find nothing, the plugin searches the artist alone and each
+  name in the **Artist aliases** setting
   (`2 Minutos = Dos Minutos; Los Fabulosos Cadillacs = Fabulosos Cadillacs`),
   returning all of those folders. Pick the right album by hand.
 - **Set the Source timeout to 55 seconds** (`timeout_ms: 55000` in the Source's limits).
@@ -92,8 +97,13 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   rejected file fails the album instead of silently importing a partial batch.
   slskd's scheduled retries remain queued; permanent failures need attention in
   slskd. Peer reselection is manual.
-- Removing with **Keep files** cancels/removes only transfers in the recorded
-  batch. It preserves downloaded files. Removal with file deletion and per-album
+- A job whose status cannot be read is reported as paused with the error and
+  retried on the next poll. It does not block status updates for other albums.
+- Completed albums are remembered locally and no longer polled in slskd. Removing
+  them with **Keep files** only hides them in HolyArrs, preserving slskd history
+  and downloaded files. Remove after import; completion alone does not hide an album.
+- Removing unfinished albums with **Keep files** cancels/removes only transfers
+  in the recorded batch. It preserves downloaded files. Removal with file deletion and per-album
   pause/resume are explicitly unsupported, because the API does not safely
   provide those operations here. A removal interrupted by a restart can be
   repeated to finish it.

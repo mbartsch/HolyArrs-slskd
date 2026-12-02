@@ -112,7 +112,9 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 			}
 			job, err := p.job(ctx, id, r)
 			if err != nil {
-				return nil, err
+				// Keep the job visible without triggering replacement while its status is unavailable.
+				job = summarize(p.downloadDir, id, r, batch{})
+				job.State, job.Detail = "paused", "error: could not read slskd job status: "+err.Error()
 			}
 			out = append(out, job)
 		}
@@ -187,6 +189,13 @@ func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
 }
 
 func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, error) {
+	if r.Completed && !r.Removing {
+		b := batch{}
+		for _, f := range r.Offer.Files {
+			b.Transfers = append(b.Transfers, transfer{Filename: f.Filename, State: "Completed, Succeeded"})
+		}
+		return summarize(p.downloadDir, id, r, b), nil
+	}
 	if !r.Sent && !r.Removing {
 		if err := p.ensureBatch(ctx, id, r); err != nil {
 			return downloadJob{}, err
@@ -201,7 +210,16 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		job.State, job.Detail = "failed", "slskd batch is missing; check slskd history retention"
 		return job, nil
 	}
-	return summarize(p.downloadDir, id, r, b), nil
+	job := summarize(p.downloadDir, id, r, b)
+	if job.State == "finished" && !r.Completed {
+		r.Completed = true
+		next := p.store.copy()
+		next.Jobs[id] = r
+		if err := p.store.save(next); err != nil {
+			return downloadJob{}, err
+		}
+	}
+	return job, nil
 }
 
 func summarize(root, id string, r record, b batch) downloadJob {
@@ -261,6 +279,12 @@ func summarize(root, id string, r record, b batch) downloadJob {
 }
 
 func (p *plugin) remove(ctx context.Context, id string, r record) error {
+	if r.Completed {
+		r.Removed, r.Removing = true, false
+		next := p.store.copy()
+		next.Jobs[id] = r
+		return p.store.save(next)
+	}
 	r.Removing = true
 	next := p.store.copy()
 	next.Jobs[id] = r
@@ -270,6 +294,9 @@ func (p *plugin) remove(ctx context.Context, id string, r record) error {
 	b, err := p.readBatch(ctx, id, r)
 	if err != nil && !errors.Is(err, statusError(404)) {
 		return err
+	}
+	if summarize(p.downloadDir, id, record{Offer: r.Offer}, b).State == "finished" {
+		b.Transfers = nil
 	}
 	for _, t := range b.Transfers {
 		endpoint := "/api/v0/transfers/downloads/" + url.PathEscape(r.Offer.Username) + "/" + t.ID + "?remove=true"

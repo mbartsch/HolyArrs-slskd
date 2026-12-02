@@ -20,11 +20,12 @@ import (
 const pluginID = "slskd"
 
 type plugin struct {
-	slskd       api
-	holy        api
-	store       *store
-	downloadDir string
-	aliases     map[string][]string // lowercased artist -> other names peers use
+	slskd        api
+	holy         api
+	store        *store
+	downloadDir  string
+	aliases      map[string][]string // lowercased artist -> other names peers use
+	keepSearches bool                // leave plugin searches in slskd for investigation
 	// creating is held while slskd creates a search: it answers 429 to a search
 	// created while another is being created, so retries in parallel lost all but one.
 	creating sync.Mutex
@@ -69,7 +70,7 @@ func configured() (*plugin, error) {
 		return nil, err
 	}
 	client := &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES"))}, nil
+	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), keepSearches: setting("KEEP_SEARCHES") == "true"}, nil
 }
 
 // parseAliases reads "Artist = Alias, Alias; Artist = Alias".
@@ -137,6 +138,7 @@ func (p *plugin) poll(ctx context.Context, hook string) {
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
+			started := time.Now()
 			limit := 24 * time.Second
 			if hook == "releases" {
 				limit = 45 * time.Second
@@ -152,12 +154,13 @@ func (p *plugin) poll(ctx context.Context, hook string) {
 			}
 			answer := map[string]any{"job": j.ID, "data": data}
 			if err != nil {
+				log.Printf("%s job failed: job=%q op=%q elapsed=%s error=%v", hook, j.ID, j.Op, time.Since(started).Round(time.Millisecond), err)
 				answer = map[string]any{"job": j.ID, "error": err.Error()}
 			}
 			reply, done := context.WithTimeout(ctx, 5*time.Second)
 			defer done()
 			if _, err := p.holy.call(reply, "POST", endpoint, answer, nil); err != nil {
-				log.Printf("%s answer failed: %v", hook, err)
+				log.Printf("%s answer failed: job=%q op=%q elapsed=%s work_error=%v reply_error=%v (job may have expired or been cancelled)", hook, j.ID, j.Op, time.Since(started).Round(time.Millisecond), answer["error"], err)
 			}
 		}()
 	}

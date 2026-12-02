@@ -4,9 +4,14 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"log"
+	"net"
 	"net/http"
+	"strings"
+	"time"
 )
 
 type api struct {
@@ -18,7 +23,24 @@ type statusError int
 
 func (e statusError) Error() string { return fmt.Sprintf("server returned HTTP %d", e) }
 
-func (a api) call(ctx context.Context, method, path string, input, output any) (int, error) {
+func (a api) call(ctx context.Context, method, path string, input, output any) (status int, callErr error) {
+	started := time.Now()
+	defer func() {
+		if callErr != nil {
+			server := "slskd"
+			if a.header == "Authorization" {
+				server = "HolyArrs"
+			}
+			detail := ""
+			const batches = "/api/v0/transfers/downloads/batches/"
+			if id, ok := strings.CutPrefix(path, batches); server == "slskd" && ok && uuidPattern.MatchString(id) {
+				// HolyArrs masks UUIDs as long tokens; separate the non-secret batch ID groups.
+				detail = fmt.Sprintf(" batch_id_parts=%q", strings.ReplaceAll(id, "-", " "))
+				path = batches + "{batch_id}"
+			}
+			log.Printf("%s API failed: method=%s path=%q%s status=%d elapsed=%s error=%v", server, method, path, detail, status, time.Since(started).Round(time.Millisecond), callErr)
+		}
+	}()
 	var body []byte
 	var err error
 	if input != nil {
@@ -38,10 +60,23 @@ func (a api) call(ctx context.Context, method, path string, input, output any) (
 	resp, err := a.client.Do(req)
 	// Do not return transport errors or response bodies: either can expose addresses or keys.
 	if err != nil {
+		if ctx.Err() != nil {
+			return 0, fmt.Errorf("API request failed: %w", ctx.Err())
+		}
+		var timeout net.Error
+		if errors.As(err, &timeout) && timeout.Timeout() {
+			return 0, fmt.Errorf("API request timed out")
+		}
 		return 0, fmt.Errorf("API request failed; check connection and host approval")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if a.header == "X-API-Key" && method == "POST" && path == "/api/v0/transfers/downloads/batches" && resp.StatusCode == http.StatusNotFound {
+			return resp.StatusCode, fmt.Errorf("%w: Soulseek peer is offline or blocked by slskd; batch was not created", statusError(resp.StatusCode))
+		}
+		if a.header == "X-API-Key" && method == "GET" && strings.HasPrefix(path, "/api/v0/transfers/downloads/batches/") && resp.StatusCode == http.StatusNotFound {
+			return resp.StatusCode, fmt.Errorf("%w: batch does not exist in slskd (not created yet or history was cleared)", statusError(resp.StatusCode))
+		}
 		return resp.StatusCode, statusError(resp.StatusCode)
 	}
 	if resp.StatusCode == http.StatusNoContent || output == nil {

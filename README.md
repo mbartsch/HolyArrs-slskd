@@ -6,7 +6,7 @@ core are needed. This is a development version, not a published catalog plugin.
 
 ## Requirements
 
-- Linux HolyArrs 1.3.20+ with developer plugins enabled.
+- Linux HolyArrs 1.3.17+ with developer plugins enabled.
 - slskd **0.26.2+**, connected to Soulseek, with an API key permitting read/write.
   This plugin uses the batch API, not the older per-user enqueue endpoint.
 - slskd's completed-download directory mounted into HolyArrs, with read access.

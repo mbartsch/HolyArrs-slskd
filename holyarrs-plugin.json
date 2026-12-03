@@ -20,7 +20,7 @@
   "support_email": "bartschm+slskd@gmail.com",
   "support_url": "https://github.com/mbartsch/HolyArrs-slskd/issues",
   "icon_file": "icon.svg",
-  "min_app_version": "1.3.20",
+  "min_app_version": "1.3.17",
   "download_types": ["soulseek"],
   "access": {
     "hosts": [],

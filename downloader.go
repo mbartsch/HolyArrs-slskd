@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,9 @@ import (
 	"strings"
 	"time"
 )
+
+//go:embed holyarrs-plugin.json
+var pluginManifest []byte
 
 var uuidPattern = regexp.MustCompile(`^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$`)
 
@@ -54,7 +58,13 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		if _, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads", nil, nil); err != nil {
 			return nil, err
 		}
-		return map[string]string{"version": "slskd plugin 0.1.4"}, nil
+		var manifest struct {
+			Version string `json:"version"`
+		}
+		if err := json.Unmarshal(pluginManifest, &manifest); err != nil || manifest.Version == "" {
+			return nil, errors.New("invalid embedded plugin manifest version")
+		}
+		return map[string]string{"version": "slskd plugin " + manifest.Version}, nil
 	}
 	var in struct {
 		ID          string `json:"id"`

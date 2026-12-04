@@ -73,7 +73,8 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   name in the **Artist aliases** setting
   (`2 Minutos = Dos Minutos; Los Fabulosos Cadillacs = Fabulosos Cadillacs`),
   returning all of those folders. Pick the right album by hand.
-- **Set the Source timeout to 55 seconds** (`timeout_ms: 55000` in the Source's limits).
+- In **Settings → Sources**, edit the **Soulseek (slskd)** source, expand **Limits**,
+  set **Timeout** to **55 seconds**, and save. HolyArrs stores this as `timeout_ms: 55000`.
   A search that needs the retries takes up to about 40 seconds, and HolyArrs' default
   Source timeout is 30 seconds: past it HolyArrs drops the search, shows no results and
   the plugin logs `releases answer failed: server returned HTTP 404`. Stay under 60

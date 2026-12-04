@@ -1,7 +1,7 @@
 {
   "id": "slskd",
   "name": "Soulseek (slskd)",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "author": "mbartsch",
   "description": "Search for music albums on Soulseek and download them through your slskd server.",
   "long_description": "Adds a music source and downloader using an existing slskd 0.26.2 or newer server. Groups audio files by peer, album folder and format. HolyArrs imports completed albums using its normal music importer. Requires a shared completed-download folder. Does not verify album completeness or audio fingerprints.",
@@ -10,9 +10,10 @@
     "Allow your slskd hostname and port in the plugin's server access settings.",
     "Set the slskd URL, API key and completed-download directory in plugin settings.",
     "Add a plugin source and downloader at plugin://slskd, both using the soulseek download type.",
+    "In Settings → Sources, edit the Soulseek (slskd) source, expand Limits, set Timeout to 55 seconds, and save.",
     "Enable album searches, leave source feed checks off, and select an album to download."
   ],
-  "whats_new": "Initial development version: album search, persistent batch tracking and normal music import.",
+  "whats_new": "Shows the recommended 55-second Source timeout in setup instructions and reports the current plugin version in downloader health checks.",
   "category": "Downloads",
   "developers": ["mbartsch"],
   "licence": "AGPL-3.0-only",

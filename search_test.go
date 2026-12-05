@@ -137,3 +137,15 @@ func TestCommonAlbumTitles(t *testing.T) {
 		}
 	}
 }
+
+func TestAudioFormat(t *testing.T) {
+	for name, want := range map[string]string{
+		`Music\Album\01.FLAC`: "FLAC", "01.mp3": "MP3", "01.m4a": "M4A", "01.ogg": "OGG", "01.oga": "OGG",
+		"01.opus": "OPUS", "01.wav": "WAV", "01.aiff": "AIFF", "01.aif": "AIFF",
+		"cover.jpg": "", "01.flac.cue": "", "flac": "", `Music\flac.d\01`: "",
+	} {
+		if got := audioFormat(name); got != want {
+			t.Errorf("audioFormat(%q) = %q, want %q", name, got, want)
+		}
+	}
+}

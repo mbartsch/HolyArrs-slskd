@@ -1,7 +1,7 @@
 {
   "id": "slskd",
   "name": "Soulseek (slskd)",
-  "version": "0.2.3",
+  "version": "0.2.4",
   "author": "mbartsch",
   "description": "Search for music albums on Soulseek and download them through your slskd server.",
   "long_description": "Adds a music source and downloader using an existing slskd 0.26.2 or newer server. Groups audio files by peer, album folder and format. HolyArrs imports completed albums using its normal music importer. Requires a shared completed-download folder. Does not verify album completeness or audio fingerprints.",
@@ -13,7 +13,7 @@
     "In Settings → Sources, edit the Soulseek (slskd) source, expand Limits, set Timeout to 55 seconds, and save.",
     "Enable album searches, leave source feed checks off, and select an album to download."
   ],
-  "whats_new": "Shows the recommended 55-second Source timeout in setup instructions and reports the current plugin version in downloader health checks.",
+  "whats_new": "Titles carry the bitrate or hi-res quality peers report, such as [MP3 320] or [FLAC 24bit 96kHz], so Pick rules no longer refuse 320 kbps albums as 192 to 256 kbps. A release year before the album name, such as (2009) Album or 2009 - Album, moves after it so HolyArrs finds the album.",
   "category": "Downloads",
   "developers": ["mbartsch"],
   "licence": "AGPL-3.0-only",

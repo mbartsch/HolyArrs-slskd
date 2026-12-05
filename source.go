@@ -26,7 +26,17 @@ type descriptor struct {
 }
 type searchResponse struct {
 	Username string       `json:"username"`
-	Files    []remoteFile `json:"files"`
+	Files    []searchFile `json:"files"`
+}
+
+// searchFile is a search result file with the quality its peer reports; 0 is unknown.
+// Only the embedded remoteFile is kept in offers, so state and offer IDs do not change.
+type searchFile struct {
+	remoteFile
+	BitRate           int  `json:"bitRate"`
+	IsVariableBitRate bool `json:"isVariableBitRate"`
+	BitDepth          int  `json:"bitDepth"`
+	SampleRate        int  `json:"sampleRate"`
 }
 
 var discFolder = regexp.MustCompile(`(?i)^(cd|disc|disk)[ _.-]*[0-9]+$`)
@@ -87,7 +97,7 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 			if year := strings.TrimSpace(q.Get("year")); searchYear.MatchString(year) {
 				searches = append([]retry{{text + " " + year, artist, text}}, searches...)
 			}
-			if !commonAlbumTitle(album) && !strings.EqualFold(album, artist) {
+			if !commonAlbumTitle(album) && !strings.EqualFold(strings.TrimSpace(album), strings.TrimSpace(artist)) {
 				searches = append(searches, retry{album, artist, text})
 			}
 		}
@@ -327,14 +337,17 @@ func containsWords(haystack, needle string) bool {
 
 func groupOffers(responses []searchResponse, artist, text string) []offer {
 	groups := map[string]offer{}
+	reported := map[string]searchFile{} // username + filename
 	for _, r := range responses {
 		if strings.TrimSpace(r.Username) == "" || len(r.Username) > 500 || strings.IndexFunc(r.Username, unicode.IsControl) >= 0 {
 			continue
 		}
-		for _, f := range r.Files {
+		for _, sf := range r.Files {
+			f := sf.remoteFile
 			if !validFile(f) {
 				continue
 			}
+			reported[r.Username+"\x00"+f.Filename] = sf
 			dir := path.Dir(remoteName(f.Filename))
 			if dir == "." || dir == "/" {
 				continue
@@ -351,11 +364,19 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 					title = artist + " - " + title
 				}
 				title = albumLeadingYear.ReplaceAllString(title, "$1$5 ($2$3$4)")
-				o = offer{Username: r.Username, Title: title + " [" + format + "]", Created: time.Now().Unix()}
+				o = offer{Username: r.Username, Title: title, Created: time.Now().Unix()}
 			}
 			o.Files = append(o.Files, f)
 			groups[key] = o
 		}
+	}
+	tag := func(username string, files []remoteFile) string {
+		var rs []searchFile
+		for _, f := range files {
+			rs = append(rs, reported[username+"\x00"+f.Filename])
+		}
+		format := audioFormat(files[0].Filename)
+		return " [" + format + qualityTag(format, rs) + "]"
 	}
 	var out []offer
 	for _, o := range groups {
@@ -395,11 +416,12 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 				if artist != "" && !containsWords(title, artist) {
 					title = artist + " - " + title
 				}
-				out = append(out, offer{Username: o.Username, Title: title + " [" + audioFormat(name) + "]", Created: o.Created, Files: []remoteFile{f}})
+				out = append(out, offer{Username: o.Username, Title: title + tag(o.Username, []remoteFile{f}), Created: o.Created, Files: []remoteFile{f}})
 			}
 			continue
 		}
 		o.Files = unique
+		o.Title += tag(o.Username, unique)
 		out = append(out, o)
 	}
 	sort.Slice(out, func(i, j int) bool {
@@ -412,6 +434,36 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 		out = out[:200]
 	}
 	return out
+}
+
+// qualityTag gives the quality every file reports, in words HolyArrs reads from a title:
+// " 320" for constant-bitrate lossy, " 24bit 96kHz" for hi-res lossless, else "".
+// A variable bitrate is left out: its average cannot tell V0 from V2.
+func qualityTag(format string, files []searchFile) string {
+	bitRate, depth, rate, vbr := 0, 0, 0, false
+	for i, f := range files {
+		if i == 0 || f.BitRate < bitRate {
+			bitRate = f.BitRate
+		}
+		if i == 0 || f.BitDepth < depth {
+			depth = f.BitDepth
+		}
+		if i == 0 || f.SampleRate < rate {
+			rate = f.SampleRate
+		}
+		vbr = vbr || f.IsVariableBitRate
+	}
+	switch format {
+	case "FLAC", "WAV", "AIFF":
+		if depth > 0 && rate > 0 && (depth >= 24 || rate > 48000) {
+			return fmt.Sprintf(" %dbit %gkHz", depth, float64(rate)/1000)
+		}
+	default:
+		if bitRate > 0 && !vbr {
+			return fmt.Sprintf(" %d", bitRate)
+		}
+	}
+	return ""
 }
 
 type attribute struct {

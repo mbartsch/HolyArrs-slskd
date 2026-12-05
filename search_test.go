@@ -43,7 +43,7 @@ func TestMusicSearchVariants(t *testing.T) {
 					searches = append(searches, input.SearchText)
 					fmt.Fprint(w, `{}`)
 				case strings.HasSuffix(r.URL.Path, "/responses"):
-					json.NewEncoder(w).Encode([]searchResponse{{Username: "peer", Files: []remoteFile{{"Music/Artist/" + tc.album + "/01.flac", 100}}}})
+					json.NewEncoder(w).Encode([]searchResponse{{Username: "peer", Files: found(remoteFile{"Music/Artist/" + tc.album + "/01.flac", 100})}})
 				default:
 					fmt.Fprint(w, `{"endedAt":"2026-12-01T00:00:00Z"}`)
 				}

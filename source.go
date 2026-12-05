@@ -83,7 +83,7 @@ func (p *plugin) release(ctx context.Context, j hookJob) (any, error) {
 			if year := strings.TrimSpace(q.Get("year")); searchYear.MatchString(year) {
 				searches = append([]retry{{text + " " + year, artist, text}}, searches...)
 			}
-			if !commonAlbumTitle(album) && !strings.EqualFold(strings.TrimSpace(album), strings.TrimSpace(artist)) {
+			if !commonAlbumTitle(album) && !strings.EqualFold(album, artist) {
 				searches = append(searches, retry{album, artist, text})
 			}
 		}

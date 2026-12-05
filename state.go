@@ -102,6 +102,13 @@ func (s *store) save(next state) error {
 
 func (s *store) copy() state { return state{maps.Clone(s.state.Offers), maps.Clone(s.state.Jobs)} }
 
+// saveJob persists one download record; called with mu held.
+func (s *store) saveJob(id string, r record) error {
+	next := s.copy()
+	next.Jobs[id] = r
+	return s.save(next)
+}
+
 func offerID(o offer) string {
 	b, _ := json.Marshal(struct {
 		Username string

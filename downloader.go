@@ -105,9 +105,7 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		}
 		id := uuid()
 		r := record{Offer: o, OfferID: d.OfferID, Category: in.Category, Created: time.Now().Unix()}
-		next := p.store.copy()
-		next.Jobs[id] = r
-		if err := p.store.save(next); err != nil {
+		if err := p.store.saveJob(id, r); err != nil {
 			return nil, err
 		}
 		if err := p.ensureBatch(ctx, id, r); err != nil {
@@ -181,7 +179,7 @@ func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
 	if err != nil && !errors.Is(err, statusError(404)) {
 		return err
 	}
-	if errors.Is(err, statusError(404)) {
+	if err != nil {
 		request := map[string]any{"id": id, "username": r.Offer.Username, "files": r.Offer.Files, "options": map[string]string{"destination": destination(id)}}
 		_, err = p.slskd.call(ctx, "POST", "/api/v0/transfers/downloads/batches", request, nil)
 		if err != nil && !errors.Is(err, statusError(409)) {
@@ -193,9 +191,7 @@ func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
 		}
 	}
 	r.Sent = true
-	next := p.store.copy()
-	next.Jobs[id] = r
-	return p.store.save(next)
+	return p.store.saveJob(id, r)
 }
 
 func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, error) {
@@ -223,9 +219,7 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 	job := summarize(p.downloadDir, id, r, b)
 	if job.State == "finished" && !r.Completed {
 		r.Completed = true
-		next := p.store.copy()
-		next.Jobs[id] = r
-		if err := p.store.save(next); err != nil {
+		if err := p.store.saveJob(id, r); err != nil {
 			return downloadJob{}, err
 		}
 	}
@@ -289,34 +283,25 @@ func summarize(root, id string, r record, b batch) downloadJob {
 }
 
 func (p *plugin) remove(ctx context.Context, id string, r record) error {
-	if r.Completed {
-		r.Removed, r.Removing = true, false
-		next := p.store.copy()
-		next.Jobs[id] = r
-		return p.store.save(next)
-	}
-	r.Removing = true
-	next := p.store.copy()
-	next.Jobs[id] = r
-	if err := p.store.save(next); err != nil {
-		return err
-	}
-	b, err := p.readBatch(ctx, id, r)
-	if err != nil && !errors.Is(err, statusError(404)) {
-		return err
-	}
-	if summarize(p.downloadDir, id, record{Offer: r.Offer}, b).State == "finished" {
-		b.Transfers = nil
-	}
-	for _, t := range b.Transfers {
-		endpoint := "/api/v0/transfers/downloads/" + url.PathEscape(r.Offer.Username) + "/" + t.ID + "?remove=true"
-		if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+	if !r.Completed {
+		r.Removing = true
+		if err := p.store.saveJob(id, r); err != nil {
 			return err
 		}
+		b, err := p.readBatch(ctx, id, r)
+		if err != nil && !errors.Is(err, statusError(404)) {
+			return err
+		}
+		if summarize(p.downloadDir, id, record{Offer: r.Offer}, b).State == "finished" {
+			b.Transfers = nil
+		}
+		for _, t := range b.Transfers {
+			endpoint := "/api/v0/transfers/downloads/" + url.PathEscape(r.Offer.Username) + "/" + t.ID + "?remove=true"
+			if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+				return err
+			}
+		}
 	}
-	r.Removed = true
-	r.Removing = false
-	next = p.store.copy()
-	next.Jobs[id] = r
-	return p.store.save(next)
+	r.Removed, r.Removing = true, false
+	return p.store.saveJob(id, r)
 }

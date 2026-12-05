@@ -31,7 +31,10 @@ type searchResponse struct {
 
 var discFolder = regexp.MustCompile(`(?i)^(cd|disc|disk)[ _.-]*[0-9]+$`)
 var leadingAlbumYear = regexp.MustCompile(`^([0-9]{4}) - (.+ - .+)$`)
-var leadingParenYear = regexp.MustCompile(`^\(([0-9]{4})\)[ _.-]*(.+)$`)
+
+// A year before the album ("Artist - (2009) Album", "[2009]", "2009 -", "2009 ") hides the album from
+// HolyArrs' name parser. A bare year followed by a bracket or nothing is kept: "1989 (Taylor's Version)".
+var albumLeadingYear = regexp.MustCompile(`^(.+? - )(?:\(((?:19|20)[0-9]{2})\)|\[((?:19|20)[0-9]{2})\]|((?:19|20)[0-9]{2})[ _.-])[ _.-]*([^ _.(\[-].*)$`)
 var searchYear = regexp.MustCompile(`^[0-9]{4}$`)
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -343,10 +346,11 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 			key := r.Username + "\x00" + dir + "\x00" + format
 			o := groups[key]
 			if o.Username == "" {
-				title := leadingParenYear.ReplaceAllString(leadingAlbumYear.ReplaceAllString(path.Base(dir), "$2 ($1)"), "$2 ($1)")
+				title := leadingAlbumYear.ReplaceAllString(path.Base(dir), "$2 ($1)")
 				if artist != "" && !containsWords(title, artist) {
 					title = artist + " - " + title
 				}
+				title = albumLeadingYear.ReplaceAllString(title, "$1$5 ($2$3$4)")
 				o = offer{Username: r.Username, Title: title + " [" + format + "]", Created: time.Now().Unix()}
 			}
 			o.Files = append(o.Files, f)

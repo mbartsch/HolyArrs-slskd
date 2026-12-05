@@ -722,15 +722,27 @@ func TestAlbumFolderWithLeadingYear(t *testing.T) {
 			t.Fatalf("remote file changed: %+v", offers[0].Files[0])
 		}
 	}
-	// "(1980)Album" puts the release year first; move it after the title.
-	file := remoteFile{`Music\7Seconds\(1980)Socially Fucked Up\01 Song.mp3`, 100}
-	offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "7Seconds", "7Seconds Socially Fucked Up")
-	if len(offers) != 1 || offers[0].Title != "7Seconds - Socially Fucked Up (1980) [MP3]" {
-		t.Fatalf("parenthesized year: offers %+v", offers)
+	// A year before the album hides it from HolyArrs; move it after the title.
+	for folder, want := range map[string]string{
+		`7Seconds\(1980)Socially Fucked Up`:                            "7Seconds - Socially Fucked Up (1980) [MP3]",
+		`Limp Bizkit\(2009) The Unquestionable Truth II`:               "Limp Bizkit - The Unquestionable Truth II (2009) [MP3]",
+		`Limp Bizkit\[2009] The Unquestionable Truth II`:               "Limp Bizkit - The Unquestionable Truth II (2009) [MP3]",
+		`Limp Bizkit\2009 The Unquestionable Truth II`:                 "Limp Bizkit - The Unquestionable Truth II (2009) [MP3]",
+		`Limp Bizkit\2009 - The Unquestionable Truth II`:               "Limp Bizkit - The Unquestionable Truth II (2009) [MP3]",
+		`Limp Bizkit\Limp Bizkit - (2009) The Unquestionable Truth II`: "Limp Bizkit - The Unquestionable Truth II (2009) [MP3]",
+		`Taylor Swift\1989 (Taylor's Version)`:                         "Taylor Swift - 1989 (Taylor's Version) [MP3]",
+		`Prince\1999`:                                                  "Prince - 1999 [MP3]",
+	} {
+		artist, _, _ := strings.Cut(folder, `\`)
+		file := remoteFile{`Music\` + folder + `\01 Song.mp3`, 100}
+		offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, artist, artist)
+		if len(offers) != 1 || offers[0].Title != want {
+			t.Fatalf("folder %q: offers %+v, want %q", folder, offers, want)
+		}
 	}
 	// A numeric artist name alone is not a year prefix.
-	file = remoteFile{`Music\2000 - Some Cool Album\01 Song.flac`, 100}
-	offers = groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "2000", "2000 Some Cool Album")
+	file := remoteFile{`Music\2000 - Some Cool Album\01 Song.flac`, 100}
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "2000", "2000 Some Cool Album")
 	if len(offers) != 1 || offers[0].Title != "2000 - Some Cool Album [FLAC]" {
 		t.Fatalf("numeric artist: offers %+v", offers)
 	}

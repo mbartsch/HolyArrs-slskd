@@ -31,6 +31,7 @@ type searchResponse struct {
 
 var discFolder = regexp.MustCompile(`(?i)^(cd|disc|disk)[ _.-]*[0-9]+$`)
 var leadingAlbumYear = regexp.MustCompile(`^([0-9]{4}) - (.+ - .+)$`)
+var leadingParenYear = regexp.MustCompile(`^\(([0-9]{4})\)[ _.-]*(.+)$`)
 var searchYear = regexp.MustCompile(`^[0-9]{4}$`)
 var keyPattern = regexp.MustCompile(`^[a-f0-9]{64}$`)
 
@@ -342,7 +343,7 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 			key := r.Username + "\x00" + dir + "\x00" + format
 			o := groups[key]
 			if o.Username == "" {
-				title := leadingAlbumYear.ReplaceAllString(path.Base(dir), "$2 ($1)")
+				title := leadingParenYear.ReplaceAllString(leadingAlbumYear.ReplaceAllString(path.Base(dir), "$2 ($1)"), "$2 ($1)")
 				if artist != "" && !containsWords(title, artist) {
 					title = artist + " - " + title
 				}

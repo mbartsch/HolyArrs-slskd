@@ -35,7 +35,7 @@ func TestGroupingAndSafePaths(t *testing.T) {
 		{`Music\Artist\Album\..\unsafe.flac`, 100},
 		{`Music\Artist\Other\wrong.flac`, 100},
 	}
-	offers := groupOffers([]searchResponse{{Username: "peer", Files: files}, {Username: "other-peer", Files: files[:1]}}, "Artist", "Artist Album")
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: found(files...)}, {Username: "other-peer", Files: found(files[:1]...)}}, "Artist", "Artist Album")
 	if len(offers) != 3 {
 		t.Fatalf("offers: %+v", offers)
 	}
@@ -48,7 +48,7 @@ func TestGroupingAndSafePaths(t *testing.T) {
 	if len(flac.Files) != 2 || flac.Title != "Artist - Album [FLAC]" {
 		t.Fatalf("FLAC grouping: %+v", flac)
 	}
-	again := groupOffers([]searchResponse{{Username: "other-peer", Files: files[:1]}, {Username: "peer", Files: files}}, "Artist", "Artist Album")
+	again := groupOffers([]searchResponse{{Username: "other-peer", Files: found(files[:1]...)}, {Username: "peer", Files: found(files...)}}, "Artist", "Artist Album")
 	for i := range offers {
 		offers[i].Created = 0
 	}
@@ -59,7 +59,7 @@ func TestGroupingAndSafePaths(t *testing.T) {
 		t.Fatal("results depend on response order")
 	}
 	collision := []remoteFile{{`Music\Artist\Album\CD1\01.flac`, 100}, {`Music\Artist\Album\CD2\01.flac`, 200}}
-	if got := groupOffers([]searchResponse{{Username: "peer", Files: collision}}, "Artist", "Artist Album"); len(got) != 0 {
+	if got := groupOffers([]searchResponse{{Username: "peer", Files: found(collision...)}}, "Artist", "Artist Album"); len(got) != 0 {
 		t.Fatal("flattened filename collision accepted")
 	}
 	for _, bad := range []remoteFile{{"a/../b.flac", 1}, {"a/track\n.flac", 1}, {"a/evil?.flac", 1}, {"a/track.flac", 0}, {"a/track.flac", 1 << 41}} {
@@ -697,7 +697,7 @@ func TestSingleFileInMixedFolderIsOfferedAlone(t *testing.T) {
 		{`Music\Depeche Mode\Black Celebration\01 Black Celebration.flac`, 100}, // the album folder stays whole
 		{`Music\Depeche Mode\Black Celebration\02 Fly on the Windscreen.flac`, 100},
 	}
-	offers := groupOffers([]searchResponse{{Username: "peer", Files: files}}, "Depeche Mode", "Depeche Mode Black Celebration")
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: found(files...)}}, "Depeche Mode", "Depeche Mode Black Celebration")
 	got := map[string]int{}
 	for _, o := range offers {
 		got[o.Title] = len(o.Files)
@@ -714,7 +714,7 @@ func TestAlbumFolderWithLeadingYear(t *testing.T) {
 		"Some Cool Band - Some Cool Album (2000)",
 	} {
 		file := remoteFile{`Music\` + folder + `\CD1\01 Song.flac`, 100}
-		offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "Some Cool Band", "Some Cool Band Some Cool Album")
+		offers := groupOffers([]searchResponse{{Username: "peer", Files: found(file)}}, "Some Cool Band", "Some Cool Band Some Cool Album")
 		if len(offers) != 1 || offers[0].Title != "Some Cool Band - Some Cool Album (2000) [FLAC]" {
 			t.Fatalf("folder %q: offers %+v", folder, offers)
 		}
@@ -724,8 +724,57 @@ func TestAlbumFolderWithLeadingYear(t *testing.T) {
 	}
 	// A numeric artist name alone is not a year prefix.
 	file := remoteFile{`Music\2000 - Some Cool Album\01 Song.flac`, 100}
-	offers := groupOffers([]searchResponse{{Username: "peer", Files: []remoteFile{file}}}, "2000", "2000 Some Cool Album")
+	offers := groupOffers([]searchResponse{{Username: "peer", Files: found(file)}}, "2000", "2000 Some Cool Album")
 	if len(offers) != 1 || offers[0].Title != "2000 - Some Cool Album [FLAC]" {
 		t.Fatalf("numeric artist: offers %+v", offers)
+	}
+}
+
+// found turns files into search result files that report no quality.
+func found(files ...remoteFile) []searchFile {
+	out := make([]searchFile, len(files))
+	for i, f := range files {
+		out[i].remoteFile = f
+	}
+	return out
+}
+
+func TestQualityTag(t *testing.T) {
+	// Field names as slskd sends them.
+	var responses []searchResponse
+	if err := json.Unmarshal([]byte(`[{"username":"peer","files":[
+		{"filename":"Music\\Band\\Album\\01 a.mp3","size":100,"bitRate":320,"isVariableBitRate":false},
+		{"filename":"Music\\Band\\Album\\02 b.mp3","size":100,"bitRate":320},
+		{"filename":"Music\\Band\\Album\\01 a.flac","size":900,"bitDepth":24,"sampleRate":96000},
+		{"filename":"Music\\Band\\Album\\02 b.flac","size":900,"bitDepth":24,"sampleRate":96000}]}]`), &responses); err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]bool{}
+	for _, o := range groupOffers(responses, "Band", "Band Album") {
+		got[o.Title] = true
+	}
+	if want := map[string]bool{"Band - Album [MP3 320]": true, "Band - Album [FLAC 24bit 96kHz]": true}; !reflect.DeepEqual(got, want) {
+		t.Fatalf("titles %v, want %v", got, want)
+	}
+	f := func(br, depth, rate int, vbr bool) searchFile {
+		return searchFile{BitRate: br, BitDepth: depth, SampleRate: rate, IsVariableBitRate: vbr}
+	}
+	for _, tc := range []struct {
+		format string
+		files  []searchFile
+		want   string
+	}{
+		{"MP3", []searchFile{f(320, 0, 0, false), f(256, 0, 0, false)}, " 256"}, // lowest file wins
+		{"MP3", []searchFile{f(320, 0, 0, false), f(245, 0, 0, true)}, ""},      // VBR average says nothing
+		{"MP3", []searchFile{f(320, 0, 0, false), f(0, 0, 0, false)}, ""},       // one file unknown
+		{"M4A", []searchFile{f(256, 0, 0, false)}, " 256"},
+		{"FLAC", []searchFile{f(0, 16, 44100, false)}, ""}, // CD quality needs no tag
+		{"FLAC", []searchFile{f(0, 24, 44100, false)}, " 24bit 44.1kHz"},
+		{"FLAC", []searchFile{f(0, 24, 96000, false), f(0, 16, 44100, false)}, ""}, // not every file is hi-res
+		{"FLAC", []searchFile{f(0, 24, 0, false)}, ""},
+	} {
+		if got := qualityTag(tc.format, tc.files); got != tc.want {
+			t.Errorf("qualityTag(%s, %+v) = %q, want %q", tc.format, tc.files, got, tc.want)
+		}
 	}
 }

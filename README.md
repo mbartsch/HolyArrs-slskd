@@ -86,8 +86,11 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   name is the track title, not one missing track of a bigger album.
   slskd flattens a batch's destination, so albums with colliding track filenames
   are omitted rather than risking an overwrite. Different formats stay separate.
-- Results carry the peer folder's name and format, without guessing a bitrate,
-  release year or verified track count. Covers and non-audio sidecars are omitted.
+- Results carry the peer folder's name and format. When every file reports it, the
+  title also carries the peer-reported quality HolyArrs judges by: the lowest
+  constant bitrate (`[MP3 320]`) or hi-res lossless (`[FLAC 24bit 96kHz]`). Variable
+  bitrates, release year and track count are not guessed. Covers and non-audio
+  sidecars are omitted.
 - Offers remain available for up to 30 days, capped at 2,000. Expired results need
   a fresh search. Download records retain their selected files independently.
 - A durable local record is written **before** enqueueing. Every album has a

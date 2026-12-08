@@ -45,7 +45,7 @@ func TestGroupingAndSafePaths(t *testing.T) {
 			flac = o
 		}
 	}
-	if len(flac.Files) != 2 || flac.Title != "Artist - Album [FLAC]" {
+	if len(flac.Files) != 2 || flac.Title != "Artist - Album [FLAC]" || !reflect.DeepEqual(flac.Paths, []string{"CD1", "CD2"}) {
 		t.Fatalf("FLAC grouping: %+v", flac)
 	}
 	again := groupOffers([]searchResponse{{Username: "other-peer", Files: found(files[:1]...)}, {Username: "peer", Files: found(files...)}}, "Artist", "Artist Album")
@@ -59,8 +59,9 @@ func TestGroupingAndSafePaths(t *testing.T) {
 		t.Fatal("results depend on response order")
 	}
 	collision := []remoteFile{{`Music\Artist\Album\CD1\01.flac`, 100}, {`Music\Artist\Album\CD2\01.flac`, 200}}
-	if got := groupOffers([]searchResponse{{Username: "peer", Files: found(collision...)}}, "Artist", "Artist Album"); len(got) != 0 {
-		t.Fatal("flattened filename collision accepted")
+	got := groupOffers([]searchResponse{{Username: "peer", Files: found(collision...)}}, "Artist", "Artist Album")
+	if len(got) != 1 || reflect.DeepEqual(got[0].Paths[0], got[0].Paths[1]) {
+		t.Fatalf("disc filename collision should be preserved in separate folders: %+v", got)
 	}
 	for _, bad := range []remoteFile{{"a/../b.flac", 1}, {"a/track\n.flac", 1}, {"a/evil?.flac", 1}, {"a/track.flac", 0}, {"a/track.flac", 1 << 41}} {
 		if validFile(bad) {
@@ -339,6 +340,40 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	answer, err = p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
 	if err != nil || len(answer.([]downloadJob)) != 0 {
 		t.Fatalf("removed job listed: %+v %v", answer, err)
+	}
+}
+
+func TestMultiDiscCreatesOwnedBatchesAndReportsRelativePaths(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	o := offer{Username: "peer", Title: "Album", Files: []remoteFile{{"Music/Album/CD1/01.flac", 100}, {"Music/Album/CD2/01.flac", 200}}, Paths: []string{"CD1", "CD2"}, Created: time.Now().Unix()}
+	id := offerID(o)
+	p.store.state.Offers[id] = o
+	payload, _ := json.Marshal(descriptor{id})
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	jobID := answer.(map[string]string)["id"]
+	r := p.store.state.Jobs[jobID]
+	if f.posts != 2 || len(r.Batches) != 2 {
+		t.Fatalf("batches: posts=%d records=%+v", f.posts, r.Batches)
+	}
+	want := map[string]string{"holyarrs/" + jobID + "/CD1": "CD1/01.flac", "holyarrs/" + jobID + "/CD2": "CD2/01.flac"}
+	for _, br := range r.Batches {
+		if want[br.Destination] == "" || len(br.Files) != 1 {
+			t.Fatalf("unexpected batch: %+v", br)
+		}
+		delete(want, br.Destination)
+	}
+	if len(want) != 0 {
+		t.Fatalf("missing destinations: %v", want)
+	}
+	job, err := p.job(context.Background(), jobID, r)
+	if err != nil || len(job.Files) != 2 || job.Files[0].Name != "CD1/01.flac" || job.Files[1].Name != "CD2/01.flac" {
+		t.Fatalf("reported paths: %+v, %v", job.Files, err)
 	}
 }
 

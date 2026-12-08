@@ -67,6 +67,9 @@ func (a api) call(ctx context.Context, method, path string, input, output any) (
 		if errors.As(err, &timeout) && timeout.Timeout() {
 			return 0, fmt.Errorf("API request timed out")
 		}
+		if strings.Contains(strings.ToLower(err.Error()), "permission denied") {
+			return 0, fmt.Errorf("API connection denied; allow the slskd host and port in HolyArrs plugin server access settings")
+		}
 		return 0, fmt.Errorf("API request failed; check connection and host approval")
 	}
 	defer resp.Body.Close()
@@ -76,6 +79,15 @@ func (a api) call(ctx context.Context, method, path string, input, output any) (
 		}
 		if a.header == "X-API-Key" && method == "GET" && strings.HasPrefix(path, "/api/v0/transfers/downloads/batches/") && resp.StatusCode == http.StatusNotFound {
 			return resp.StatusCode, fmt.Errorf("%w: batch does not exist in slskd (not created yet or history was cleared)", statusError(resp.StatusCode))
+		}
+		if a.header == "X-API-Key" && resp.StatusCode == http.StatusUnauthorized {
+			return resp.StatusCode, fmt.Errorf("%w: slskd refused the API key; check the key and slskd authentication settings", statusError(resp.StatusCode))
+		}
+		if a.header == "X-API-Key" && resp.StatusCode == http.StatusForbidden {
+			if strings.HasPrefix(path, "/api/v0/files/downloads/") {
+				return resp.StatusCode, fmt.Errorf("%w: slskd denied file deletion; enable remote_file_management (SLSKD_REMOTE_FILE_MANAGEMENT=true)", statusError(resp.StatusCode))
+			}
+			return resp.StatusCode, fmt.Errorf("%w: slskd denied the request; the API key needs the readwrite role", statusError(resp.StatusCode))
 		}
 		return resp.StatusCode, statusError(resp.StatusCode)
 	}

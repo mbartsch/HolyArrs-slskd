@@ -22,18 +22,26 @@ type offer struct {
 	Username string       `json:"username"`
 	Title    string       `json:"title"`
 	Files    []remoteFile `json:"files"`
+	Paths    []string     `json:"paths,omitempty"`
 	Created  int64        `json:"created"`
 }
 
 type record struct {
-	Offer     offer  `json:"offer"`
-	OfferID   string `json:"offer_id"`
-	Category  string `json:"category"`
-	Created   int64  `json:"created"`
-	Removed   bool   `json:"removed,omitempty"`
-	Removing  bool   `json:"removing,omitempty"`
-	Sent      bool   `json:"sent,omitempty"`
-	Completed bool   `json:"completed,omitempty"`
+	Offer     offer         `json:"offer"`
+	OfferID   string        `json:"offer_id"`
+	Category  string        `json:"category"`
+	Created   int64         `json:"created"`
+	Removed   bool          `json:"removed,omitempty"`
+	Removing  bool          `json:"removing,omitempty"`
+	Sent      bool          `json:"sent,omitempty"`
+	Completed bool          `json:"completed,omitempty"`
+	Batches   []batchRecord `json:"batches,omitempty"`
+}
+
+type batchRecord struct {
+	ID          string       `json:"id"`
+	Destination string       `json:"destination"`
+	Files       []remoteFile `json:"files"`
 }
 
 type state struct {

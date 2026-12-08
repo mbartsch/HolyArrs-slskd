@@ -33,6 +33,9 @@
     {"key": "api_key", "label": "slskd API key", "type": "secret", "help": "A slskd API key with read/write access. Never use a read-only key."},
     {"key": "download_dir", "label": "Completed-download directory", "type": "text", "help": "Absolute Linux path configured as directories.downloads in slskd, for example /downloads."},
     {"key": "artist_aliases", "label": "Artist aliases", "type": "text", "help": "Other names peers use, tried when a search finds nothing. Format: Artist = Alias, Alias; Artist = Alias"},
-    {"key": "keep_searches", "label": "Keep searches in slskd", "type": "toggle", "default": false, "help": "Leave plugin searches in slskd's search list to investigate results. Delete them in slskd yourself."}
+    {"key": "keep_searches", "label": "Keep searches in slskd", "type": "toggle", "default": false, "help": "Leave plugin searches in slskd's search list to investigate results. Delete them in slskd yourself."},
+    {"key": "audio_format", "label": "Audio format", "type": "select", "default": "any", "options": ["any", "flac", "mp3"], "help": "Only return folders whose audio files all use the selected format."},
+    {"key": "min_bitrate", "label": "Minimum MP3 bitrate", "type": "number", "default": 256, "min": 1, "max": 1000, "help": "Lossy files below this reported bitrate are excluded; lossless files are unaffected."},
+    {"key": "max_releases", "label": "Maximum releases per search", "type": "number", "default": 100, "min": 1, "max": 100, "help": "Limit the number of releases returned from a search."}
   ]
 }

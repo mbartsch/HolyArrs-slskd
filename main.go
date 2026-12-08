@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -26,6 +27,9 @@ type plugin struct {
 	downloadDir  string
 	aliases      map[string][]string // lowercased artist -> other names peers use
 	keepSearches bool                // leave plugin searches in slskd for investigation
+	audioFormat  string
+	minBitrate   int
+	maxReleases  int
 	// creating is held while slskd creates a search: it answers 429 to a search
 	// created while another is being created, so retries in parallel lost all but one.
 	creating sync.Mutex
@@ -87,7 +91,18 @@ func configured() (*plugin, error) {
 		return nil, err
 	}
 	client := &http.Client{Timeout: 40 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), keepSearches: setting("KEEP_SEARCHES") == "true"}, nil
+	format := strings.ToUpper(setting("AUDIO_FORMAT"))
+	if format != "FLAC" && format != "MP3" {
+		format = ""
+	}
+	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), keepSearches: setting("KEEP_SEARCHES") == "true", audioFormat: format, minBitrate: min(settingInt(setting("MIN_BITRATE"), 256), 1000), maxReleases: min(settingInt(setting("MAX_RELEASES"), 100), 100)}, nil
+}
+
+func settingInt(s string, fallback int) int {
+	if n, err := strconv.Atoi(s); err == nil && n > 0 {
+		return n
+	}
+	return fallback
 }
 
 // parseAliases reads "Artist = Alias, Alias; Artist = Alias".

@@ -2,11 +2,11 @@
 
 A standalone, dependency-free Go plugin providing a music source and downloader.
 slskd runs separately; this plugin only uses its HTTP API. No changes to HolyArrs
-core are needed. This is a development version, not a published catalog plugin.
+core are needed. Install Soulseek (slskd) from the HolyArrs plugin catalog.
 
 ## Requirements
 
-- Linux HolyArrs 1.3.17+ with developer plugins enabled.
+- Linux HolyArrs 1.3.17+. Enable developer plugins only for a local build.
 - slskd **0.26.2+**, connected to Soulseek, with an API key permitting read/write.
   This plugin uses the batch API, not the older per-user enqueue endpoint.
 - slskd's completed-download directory mounted into HolyArrs, with read access.
@@ -28,7 +28,7 @@ next to a copy of `holyarrs-plugin.json` whose version carries the binary's shor
 sha256 (e.g. `0.1.1-199b1704`), so the plugin page shows which build is installed.
 
 On the HolyArrs server, enable **Plugins → Add → Build with code → Developer
-mode**. Copy both files from the matching `build/<arch>/` folder into
+mode**. Copy `icon.svg` from the repository root and both files from the matching `build/<arch>/` folder into
 `<config>/plugins/_dev/slskd/` (usually `/config/plugins/_dev/slskd/` in Docker).
 Copy real files, not symlinks. Choose **Install from folder**, approve the source
 and downloader permissions, and use **Reload** after rebuilding.

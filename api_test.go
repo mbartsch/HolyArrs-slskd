@@ -67,3 +67,23 @@ func TestAPIFailureLogs(t *testing.T) {
 		t.Fatalf("successful request logged: %v; %s", err, &logs)
 	}
 }
+
+func TestSlskdErrorsExplainTheLikelyFix(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		path   string
+		want   string
+	}{
+		{http.StatusUnauthorized, "/api/v0/transfers/downloads", "slskd refused the API key"},
+		{http.StatusForbidden, "/api/v0/transfers/downloads", "readwrite role"},
+		{http.StatusForbidden, "/api/v0/files/downloads/directories/abc", "remote_file_management"},
+	} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
+		a := api{srv.URL, "X-API-Key", "synthetic", srv.Client()}
+		_, err := a.call(context.Background(), "GET", tc.path, nil, nil)
+		srv.Close()
+		if !errors.Is(err, statusError(tc.status)) || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("HTTP %d %s: %v", tc.status, tc.path, err)
+		}
+	}
+}

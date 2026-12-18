@@ -30,7 +30,7 @@ func TestGroupingAndSafePaths(t *testing.T) {
 		{`Music\Artist\Album\CD1\01 First.flac`, 100},
 		{`Music\Artist\Album\CD2\02 Second.flac`, 200},
 		{`Music\Artist\Album\CD1\01 First.flac`, 100}, // repeated response
-		{`Music\Artist\Album\01 First.mp3`, 80},
+		{`Music\Artist\Album MP3\01 First.mp3`, 80},
 		{`Music\Artist\Album\cover.jpg`, 20},
 		{`Music\Artist\Album\..\unsafe.flac`, 100},
 		{`Music\Artist\Other\wrong.flac`, 100},
@@ -757,21 +757,36 @@ func found(files ...remoteFile) []searchFile {
 	return out
 }
 
+func TestSearchFiltersExcludeMixedFormatsAndLowBitrate(t *testing.T) {
+	r := searchResponse{Username: "peer", Files: []searchFile{
+		{remoteFile: remoteFile{"Music/Band/Album/01.flac", 100}},
+		{remoteFile: remoteFile{"Music/Band/Album/02.mp3", 100}, BitRate: 320},
+	}}
+	if got := groupOffers([]searchResponse{r}, "Band", "Band Album", searchFilter{minBitrate: 256}); len(got) != 0 {
+		t.Fatalf("mixed-format folder returned: %+v", got)
+	}
+	r.Files = r.Files[1:]
+	r.Files[0].BitRate = 192
+	if got := groupOffers([]searchResponse{r}, "Band", "Band Album", searchFilter{minBitrate: 256}); len(got) != 0 {
+		t.Fatalf("low-bitrate MP3 returned: %+v", got)
+	}
+}
+
 func TestQualityTag(t *testing.T) {
 	// Field names as slskd sends them.
 	var responses []searchResponse
 	if err := json.Unmarshal([]byte(`[{"username":"peer","files":[
 		{"filename":"Music\\Band\\Album\\01 a.mp3","size":100,"bitRate":320,"isVariableBitRate":false},
 		{"filename":"Music\\Band\\Album\\02 b.mp3","size":100,"bitRate":320},
-		{"filename":"Music\\Band\\Album\\01 a.flac","size":900,"bitDepth":24,"sampleRate":96000},
-		{"filename":"Music\\Band\\Album\\02 b.flac","size":900,"bitDepth":24,"sampleRate":96000}]}]`), &responses); err != nil {
+		{"filename":"Music\\Band\\Album FLAC\\01 a.flac","size":900,"bitDepth":24,"sampleRate":96000},
+		{"filename":"Music\\Band\\Album FLAC\\02 b.flac","size":900,"bitDepth":24,"sampleRate":96000}]}]`), &responses); err != nil {
 		t.Fatal(err)
 	}
 	got := map[string]bool{}
 	for _, o := range groupOffers(responses, "Band", "Band Album") {
 		got[o.Title] = true
 	}
-	if want := map[string]bool{"Band - Album [MP3 320]": true, "Band - Album [FLAC 24bit 96kHz]": true}; !reflect.DeepEqual(got, want) {
+	if want := map[string]bool{"Band - Album [MP3 320]": true, "Band - Album FLAC [FLAC 24bit 96kHz]": true}; !reflect.DeepEqual(got, want) {
 		t.Fatalf("titles %v, want %v", got, want)
 	}
 	f := func(br, depth, rate int, vbr bool) searchFile {

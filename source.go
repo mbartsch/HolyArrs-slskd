@@ -241,7 +241,7 @@ func (p *plugin) searchRetries(ctx context.Context, skip string, retries []retry
 		n++
 		go func() {
 			r, err := p.search(ctx, rt.search)
-			ch <- result{groupOffers(r, rt.artist, rt.match), err}
+			ch <- result{groupOffers(r, rt.artist, rt.match, searchFilter{p.audioFormat, p.minBitrate}), err}
 		}()
 	}
 	var out []offer
@@ -261,6 +261,10 @@ func (p *plugin) searchRetries(ctx context.Context, skip string, retries []retry
 	}
 	if len(out) == 0 {
 		return nil, firstErr
+	}
+	sort.Slice(out, func(i, j int) bool { return offerID(out[i]) < offerID(out[j]) })
+	if p.maxReleases > 0 && len(out) > p.maxReleases {
+		out = out[:p.maxReleases]
 	}
 	return out, nil
 }
@@ -335,9 +339,19 @@ func containsWords(haystack, needle string) bool {
 	return true
 }
 
-func groupOffers(responses []searchResponse, artist, text string) []offer {
+type searchFilter struct {
+	format     string
+	minBitrate int
+}
+
+func groupOffers(responses []searchResponse, artist, text string, filters ...searchFilter) []offer {
+	filter := searchFilter{}
+	if len(filters) != 0 {
+		filter = filters[0]
+	}
 	groups := map[string]offer{}
 	reported := map[string]searchFile{} // username + filename
+	folderFormats := map[string]map[string]bool{}
 	for _, r := range responses {
 		if strings.TrimSpace(r.Username) == "" || len(r.Username) > 500 || strings.IndexFunc(r.Username, unicode.IsControl) >= 0 {
 			continue
@@ -352,10 +366,17 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 			if dir == "." || dir == "/" {
 				continue
 			}
+			albumDir := dir
 			if discFolder.MatchString(path.Base(dir)) {
+				albumDir = path.Dir(dir)
 				dir = path.Dir(dir)
 			}
 			format := audioFormat(f.Filename)
+			folder := r.Username + "\x00" + albumDir
+			if folderFormats[folder] == nil {
+				folderFormats[folder] = map[string]bool{}
+			}
+			folderFormats[folder][format] = true
 			key := r.Username + "\x00" + dir + "\x00" + format
 			o := groups[key]
 			if o.Username == "" {
@@ -380,7 +401,27 @@ func groupOffers(responses []searchResponse, artist, text string) []offer {
 	}
 	var out []offer
 	for _, o := range groups {
+		dir := path.Dir(remoteName(o.Files[0].Filename))
+		if discFolder.MatchString(path.Base(dir)) {
+			dir = path.Dir(dir)
+		}
+		if len(folderFormats[o.Username+"\x00"+dir]) != 1 || filter.format != "" && !strings.EqualFold(filter.format, audioFormat(o.Files[0].Filename)) {
+			continue
+		}
 		sort.Slice(o.Files, func(i, j int) bool { return o.Files[i].Filename < o.Files[j].Filename })
+		if filter.minBitrate > 0 && audioFormat(o.Files[0].Filename) == "MP3" {
+			ok := true
+			for _, f := range o.Files {
+				q := reported[o.Username+"\x00"+f.Filename]
+				if q.BitRate == 0 || q.BitRate < filter.minBitrate {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				continue
+			}
+		}
 		seen, unique := map[string]bool{}, []remoteFile{}
 		textSeen := ""
 		collision := false

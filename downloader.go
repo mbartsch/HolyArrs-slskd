@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -138,10 +139,7 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		if j.Op == "pause" || j.Op == "resume" {
 			return nil, errors.New("slskd has no per-album pause/resume API; manage transfers in slskd")
 		}
-		if in.DeleteFiles {
-			return nil, errors.New("file deletion is not supported; remove with Keep files, then manage files in slskd")
-		}
-		return nil, p.remove(ctx, in.ID, r)
+		return nil, p.remove(ctx, in.ID, r, in.DeleteFiles)
 	default:
 		return nil, errors.New("unsupported downloader operation")
 	}
@@ -282,7 +280,25 @@ func summarize(root, id string, r record, b batch) downloadJob {
 	return j
 }
 
-func (p *plugin) remove(ctx context.Context, id string, r record) error {
+func (p *plugin) remove(ctx context.Context, id string, r record, deleteFiles bool) error {
+	if deleteFiles && !r.Completed {
+		return errors.New("file deletion is available only after the album finishes downloading")
+	}
+	if deleteFiles {
+		if _, err := p.readBatch(ctx, id, r); err != nil {
+			return err
+		}
+		encoded := base64.StdEncoding.EncodeToString([]byte(destination(id)))
+		endpoint := "/api/v0/files/downloads/directories/" + url.PathEscape(encoded)
+		if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+			if errors.Is(err, statusError(403)) {
+				return errors.New("slskd denied file deletion; enable remote_file_management (SLSKD_REMOTE_FILE_MANAGEMENT=true)")
+			}
+			return err
+		}
+		r.Removed = true
+		return p.store.saveJob(id, r)
+	}
 	if !r.Completed {
 		r.Removing = true
 		if err := p.store.saveJob(id, r); err != nil {

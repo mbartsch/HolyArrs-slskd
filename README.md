@@ -45,6 +45,7 @@ Set:
 | slskd URL | `http://slskd:5030` | Server root URL, including any reverse proxy path prefix |
 | slskd API key | entered in the secret setting | Read/write API key; never put it in the URL |
 | Completed-download directory | `/downloads` | The absolute `directories.downloads` path **inside slskd** |
+| File deletion | `remote_file_management: true` | Required in slskd to honor HolyArrs' Remove after import option |
 | Keep searches in slskd | off | Leave plugin searches in slskd to investigate them; delete them there yourself |
 
 Add a **Source** using `plugin://slskd` and download type **soulseek**, with music
@@ -107,10 +108,11 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   them with **Keep files** only hides them in HolyArrs, preserving slskd history
   and downloaded files. Remove after import; completion alone does not hide an album.
 - Removing unfinished albums with **Keep files** cancels/removes only transfers
-  in the recorded batch. It preserves downloaded files. Removal with file deletion and per-album
-  pause/resume are explicitly unsupported, because the API does not safely
-  provide those operations here. A removal interrupted by a restart can be
-  repeated to finish it.
+  in the recorded batch. It preserves downloaded files. Removing a completed
+  album with file deletion removes its unique `holyarrs/<batch UUID>` directory;
+  enable `remote_file_management: true` in slskd first. Per-album pause/resume
+  remain unsupported. A removal interrupted by a restart can be repeated to
+  finish it.
 - AcoustID matching, full decode/corruption scans, browse-based completeness
   checks, and automatic fallback to other peers are outside this first version.
 

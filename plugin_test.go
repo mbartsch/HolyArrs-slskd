@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -339,6 +340,32 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	answer, err = p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
 	if err != nil || len(answer.([]downloadJob)) != 0 {
 		t.Fatalf("removed job listed: %+v %v", answer, err)
+	}
+}
+
+func TestRemoveCompletedFilesDeletesOwnedDownloadDirectory(t *testing.T) {
+	var deleted string
+	jobID := uuid()
+	transferID := uuid()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "DELETE" {
+			deleted = r.URL.Path
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		json.NewEncoder(w).Encode(map[string]any{"id": jobID, "username": "peer", "options": map[string]string{"destination": destination(jobID)}, "transfers": []map[string]any{{"id": transferID, "batchId": jobID, "filename": "Album/01.flac", "size": 100}}})
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	id := jobID
+	job := record{Offer: offer{Username: "peer", Files: []remoteFile{{"Album/01.flac", 100}}}, OfferID: strings.Repeat("a", 64), Completed: true, Sent: true}
+	p.store.state.Jobs[id] = job
+	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id, "delete_files": true})); err != nil {
+		t.Fatal(err)
+	}
+	want := "/api/v0/files/downloads/directories/" + url.PathEscape(base64.StdEncoding.EncodeToString([]byte(destination(id))))
+	if deleted != want || !p.store.state.Jobs[id].Removed {
+		t.Fatalf("delete path %q, want %q; record %+v", deleted, want, p.store.state.Jobs[id])
 	}
 }
 

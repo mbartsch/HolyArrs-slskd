@@ -84,7 +84,7 @@ func (a api) call(ctx context.Context, method, path string, input, output any) (
 			return resp.StatusCode, fmt.Errorf("%w: slskd refused the API key; check the key and slskd authentication settings", statusError(resp.StatusCode))
 		}
 		if a.header == "X-API-Key" && resp.StatusCode == http.StatusForbidden {
-			if strings.HasPrefix(path, "/api/v0/files/downloads/") {
+			if method == "DELETE" && strings.HasPrefix(path, "/api/v0/files/downloads/") {
 				return resp.StatusCode, fmt.Errorf("%w: slskd denied file deletion; enable remote_file_management (SLSKD_REMOTE_FILE_MANAGEMENT=true)", statusError(resp.StatusCode))
 			}
 			return resp.StatusCode, fmt.Errorf("%w: slskd denied the request; the API key needs the readwrite role", statusError(resp.StatusCode))

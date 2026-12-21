@@ -159,12 +159,19 @@ type fakeSlskd struct {
 	posts     int
 	lostReply bool
 	deleted   []string
+	directory map[string]string
 }
 
 func (f *fakeSlskd) serve(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	switch {
+	case r.Method == "GET" && r.URL.Query().Get("recursive") == "true":
+		if body, ok := f.directory[r.URL.EscapedPath()]; ok {
+			fmt.Fprint(w, body)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
 	case r.Method == "GET":
 		id := strings.TrimPrefix(r.URL.Path, "/api/v0/transfers/downloads/batches/")
 		b, ok := f.batches[id]
@@ -229,6 +236,10 @@ func TestListContinuesAfterJobError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == "GET" && r.URL.Path == "/api/v0/transfers/downloads/batches/"+goodID {
 			json.NewEncoder(w).Encode(b)
+			return
+		}
+		if r.Method == "GET" && r.URL.RequestURI() == downloadDirectoryEndpoint(goodID)+"?recursive=true" {
+			fmt.Fprint(w, `{"files":[{"name":"01.flac","length":100}]}`)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -304,7 +315,24 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	}
 	f.mu.Lock()
 	b.Transfers[1].State = "Completed, Succeeded"
+	ended := time.Now()
+	b.Transfers[1].EndedAt = &ended
 	f.batches[id] = b
+	f.directory = map[string]string{downloadDirectoryEndpoint(id): `{"files":[{"name":"01.flac","length":100}]}`}
+	f.mu.Unlock()
+	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
+	if err != nil || answer.(downloadJob).State != "queued" || p.store.state.Jobs[id].Completed {
+		t.Fatalf("no grace period for slskd to move files: %+v, %v", answer, err)
+	}
+	f.mu.Lock()
+	ended = time.Now().Add(-2 * time.Minute)
+	f.mu.Unlock()
+	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
+	if err != nil || answer.(downloadJob).State != "failed" || p.store.state.Jobs[id].Completed {
+		t.Fatalf("misplaced file accepted: %+v, %v", answer, err)
+	}
+	f.mu.Lock()
+	f.directory[downloadDirectoryEndpoint(id)] = `{"files":[{"name":"01.flac","length":100},{"name":"02.flac","length":200}]}`
 	f.mu.Unlock()
 	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
 	if err != nil || answer.(downloadJob).State != "finished" || answer.(downloadJob).Progress != 1 {
@@ -376,6 +404,18 @@ func TestMultiDiscCreatesOwnedBatchesAndReportsRelativePaths(t *testing.T) {
 	if err != nil || len(job.Files) != 2 || job.Files[0].Name != "CD1/01.flac" || job.Files[1].Name != "CD2/01.flac" {
 		t.Fatalf("reported paths: %+v, %v", job.Files, err)
 	}
+	f.mu.Lock()
+	for _, br := range r.Batches {
+		f.batches[br.ID].Transfers[0].State = "Completed, Succeeded"
+	}
+	f.directory = map[string]string{downloadDirectoryEndpoint(jobID): `{"directories":[
+		{"name":"CD1","files":[{"name":"01.flac","length":100}]},
+		{"name":"CD2","files":[{"name":"01.flac","length":200}]}]}`}
+	f.mu.Unlock()
+	job, err = p.job(context.Background(), jobID, r)
+	if err != nil || job.State != "finished" {
+		t.Fatalf("multi-disc completion: %+v, %v", job, err)
+	}
 }
 
 func TestIncompleteBatchAndScheduledRetry(t *testing.T) {
@@ -392,6 +432,10 @@ func TestIncompleteBatchAndScheduledRetry(t *testing.T) {
 	b.Transfers[1].NextAttemptAt = nil
 	if j := summarize("/downloads", "id", r, b); j.State != "failed" {
 		t.Fatalf("permanent error ignored: %+v", j)
+	}
+	b.Transfers[1].State = "Completed, Aborted"
+	if j := summarize("/downloads", "id", r, b); j.State != "failed" {
+		t.Fatalf("aborted transfer ignored: %+v", j)
 	}
 }
 

@@ -380,7 +380,7 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 			key := r.Username + "\x00" + dir + "\x00" + format
 			o := groups[key]
 			if o.Username == "" {
-				title := leadingAlbumYear.ReplaceAllString(path.Base(dir), "$2 ($1)")
+				title := leadingAlbumYear.ReplaceAllString(path.Base(albumDir), "$2 ($1)")
 				if artist != "" && !containsWords(title, artist) {
 					title = artist + " - " + title
 				}
@@ -425,20 +425,33 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 		seen, unique := map[string]bool{}, []remoteFile{}
 		textSeen := ""
 		collision := false
+		seenPaths := map[string]bool{}
+		var paths []string
 		for _, f := range o.Files {
 			if len(unique) > 0 && unique[len(unique)-1].Filename == f.Filename {
 				continue
 			}
 			base := strings.ToLower(path.Base(remoteName(f.Filename)))
-			if seen[base] {
+			if seen[base] && !discFolder.MatchString(path.Base(path.Dir(remoteName(f.Filename)))) {
 				collision = true
 				break
 			}
 			seen[base] = true
+			dir := path.Dir(remoteName(f.Filename))
+			if discFolder.MatchString(path.Base(dir)) {
+				dir = path.Base(dir)
+			} else {
+				dir = ""
+			}
+			if seenPaths[dir+"/"+base] {
+				continue
+			}
+			seenPaths[dir+"/"+base] = true
+			paths = append(paths, dir)
 			unique = append(unique, f)
 			textSeen += " " + remoteName(f.Filename)
 		}
-		// slskd flattens a batch destination. Refuse colliding disc filenames.
+		// Duplicate paths within a remote folder cannot be represented safely.
 		if collision || len(unique) == 0 || len(unique) > 1000 || !containsWords(textSeen, text) {
 			continue
 		}
@@ -462,6 +475,7 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 			continue
 		}
 		o.Files = unique
+		o.Paths = paths
 		o.Title += tag(o.Username, unique)
 		out = append(out, o)
 	}

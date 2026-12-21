@@ -148,6 +148,9 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 }
 
 func (p *plugin) readBatch(ctx context.Context, id string, r record) (batch, error) {
+	if len(r.Batches) != 0 {
+		return p.readBatchRecord(ctx, id, r.Batches[0], r)
+	}
 	var b batch
 	_, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads/batches/"+id, nil, &b)
 	if err != nil {
@@ -175,23 +178,76 @@ func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
 	if r.Sent {
 		return nil
 	}
-	_, err := p.readBatch(ctx, id, r)
-	if err != nil && !errors.Is(err, statusError(404)) {
-		return err
-	}
-	if err != nil {
-		request := map[string]any{"id": id, "username": r.Offer.Username, "files": r.Offer.Files, "options": map[string]string{"destination": destination(id)}}
-		_, err = p.slskd.call(ctx, "POST", "/api/v0/transfers/downloads/batches", request, nil)
-		if err != nil && !errors.Is(err, statusError(409)) {
+	if len(r.Batches) == 0 {
+		groups := map[string][]remoteFile{}
+		for i, f := range r.Offer.Files {
+			rel := ""
+			if i < len(r.Offer.Paths) {
+				rel = r.Offer.Paths[i]
+			}
+			destinationPath := destination(id)
+			if rel != "" {
+				destinationPath = path.Join(destinationPath, rel)
+			}
+			groups[destinationPath] = append(groups[destinationPath], f)
+		}
+		for dest, files := range groups {
+			batchID := id
+			if len(groups) > 1 {
+				batchID = uuid()
+			}
+			r.Batches = append(r.Batches, batchRecord{ID: batchID, Destination: dest, Files: files})
+		}
+		if err := p.store.saveJob(id, r); err != nil {
 			return err
 		}
-		// A timed-out previous add may have created this batch. Never enqueue under another id.
-		if _, err = p.readBatch(ctx, id, r); err != nil {
+	}
+	for _, br := range r.Batches {
+		_, err := p.readBatchRecord(ctx, id, br, r)
+		if err != nil && !errors.Is(err, statusError(404)) {
 			return err
+		}
+		if err != nil {
+			request := map[string]any{"id": br.ID, "username": r.Offer.Username, "files": br.Files, "options": map[string]string{"destination": br.Destination}}
+			_, err = p.slskd.call(ctx, "POST", "/api/v0/transfers/downloads/batches", request, nil)
+			if err != nil && !errors.Is(err, statusError(409)) {
+				return err
+			}
+			// A timed-out previous add may have created this batch. Never enqueue under another id.
+			if _, err = p.readBatchRecord(ctx, id, br, r); err != nil {
+				return err
+			}
 		}
 	}
 	r.Sent = true
 	return p.store.saveJob(id, r)
+}
+
+func (p *plugin) readBatchRecord(ctx context.Context, jobID string, br batchRecord, r record) (batch, error) {
+	if !uuidPattern.MatchString(br.ID) || !strings.HasPrefix(br.Destination, destination(jobID)+"/") && br.Destination != destination(jobID) {
+		return batch{}, errors.New("saved slskd batch identity or destination is invalid")
+	}
+	var b batch
+	_, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads/batches/"+br.ID, nil, &b)
+	if err != nil {
+		return b, err
+	}
+	if b.ID != br.ID || b.Username != r.Offer.Username || b.Options.Destination != br.Destination {
+		return b, errors.New("slskd batch identity or destination changed; refusing to use it")
+	}
+	expected := map[string]int64{}
+	for _, f := range br.Files {
+		expected[f.Filename] = f.Size
+	}
+	seen := map[string]bool{}
+	for _, t := range b.Transfers {
+		size, ok := expected[t.Filename]
+		if !uuidPattern.MatchString(t.ID) || t.BatchID != br.ID || !ok || size != t.Size || seen[t.Filename] {
+			return b, errors.New("slskd batch contains unexpected transfers; refusing to use it")
+		}
+		seen[t.Filename] = true
+	}
+	return b, nil
 }
 
 func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, error) {
@@ -207,16 +263,16 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 			return downloadJob{}, err
 		}
 	}
-	b, err := p.readBatch(ctx, id, r)
+	batches, err := p.readBatches(ctx, id, r)
 	if err != nil {
 		if !errors.Is(err, statusError(404)) {
 			return downloadJob{}, err
 		}
-		job := summarize(p.downloadDir, id, r, b)
+		job := summarize(p.downloadDir, id, r, batch{})
 		job.State, job.Detail = "failed", "slskd batch is missing; check slskd history retention"
 		return job, nil
 	}
-	job := summarize(p.downloadDir, id, r, b)
+	job := summarize(p.downloadDir, id, r, combineBatches(batches))
 	if job.State == "finished" && !r.Completed {
 		r.Completed = true
 		if err := p.store.saveJob(id, r); err != nil {
@@ -224,6 +280,35 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		}
 	}
 	return job, nil
+}
+
+func (p *plugin) readBatches(ctx context.Context, id string, r record) ([]batch, error) {
+	if len(r.Batches) == 0 {
+		b, err := p.readBatch(ctx, id, r)
+		return []batch{b}, err
+	}
+	var out []batch
+	seen := map[string]bool{}
+	for _, br := range r.Batches {
+		if seen[br.ID] {
+			return nil, errors.New("saved slskd batch identity is duplicated")
+		}
+		seen[br.ID] = true
+		b, err := p.readBatchRecord(ctx, id, br, r)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, b)
+	}
+	return out, nil
+}
+
+func combineBatches(bs []batch) batch {
+	out := batch{}
+	for _, b := range bs {
+		out.Transfers = append(out.Transfers, b.Transfers...)
+	}
+	return out
 }
 
 func summarize(root, id string, r record, b batch) downloadJob {
@@ -235,7 +320,7 @@ func summarize(root, id string, r record, b batch) downloadJob {
 	}
 	var bytes int64
 	done, failed, active, missing := 0, 0, 0, 0
-	for _, f := range r.Offer.Files {
+	for i, f := range r.Offer.Files {
 		t, ok := byName[f.Filename]
 		j.Size += f.Size
 		transferred := min(max(t.BytesTransferred, 0), f.Size)
@@ -255,7 +340,11 @@ func summarize(root, id string, r record, b batch) downloadJob {
 		if t.AverageSpeed > 0 && t.AverageSpeed < 1<<40 && !strings.Contains(t.State, "Completed") {
 			j.Speed += int64(t.AverageSpeed)
 		}
-		j.Files = append(j.Files, file{Name: path.Base(remoteName(f.Filename)), Size: f.Size, Progress: float64(transferred) / float64(f.Size)})
+		name := path.Base(remoteName(f.Filename))
+		if i < len(r.Offer.Paths) && r.Offer.Paths[i] != "" {
+			name = path.Join(r.Offer.Paths[i], name)
+		}
+		j.Files = append(j.Files, file{Name: name, Size: f.Size, Progress: float64(transferred) / float64(f.Size)})
 	}
 	if j.Size > 0 {
 		j.Progress = float64(bytes) / float64(j.Size)
@@ -288,17 +377,19 @@ func (p *plugin) remove(ctx context.Context, id string, r record) error {
 		if err := p.store.saveJob(id, r); err != nil {
 			return err
 		}
-		b, err := p.readBatch(ctx, id, r)
+		batches, err := p.readBatches(ctx, id, r)
 		if err != nil && !errors.Is(err, statusError(404)) {
 			return err
 		}
-		if summarize(p.downloadDir, id, record{Offer: r.Offer}, b).State == "finished" {
-			b.Transfers = nil
+		if summarize(p.downloadDir, id, record{Offer: r.Offer}, combineBatches(batches)).State == "finished" {
+			batches = nil
 		}
-		for _, t := range b.Transfers {
-			endpoint := "/api/v0/transfers/downloads/" + url.PathEscape(r.Offer.Username) + "/" + t.ID + "?remove=true"
-			if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
-				return err
+		for _, b := range batches {
+			for _, t := range b.Transfers {
+				endpoint := "/api/v0/transfers/downloads/" + url.PathEscape(r.Offer.Username) + "/" + t.ID + "?remove=true"
+				if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+					return err
+				}
 			}
 		}
 	}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"encoding/xml"
 	"errors"
@@ -430,6 +431,29 @@ func TestBatchOwnershipAndRemovalRestart(t *testing.T) {
 	}
 	if len(f.deleted) != 2 {
 		t.Fatalf("restart did not finish removal: %v", f.deleted)
+	}
+}
+
+func TestRemoveCompletedFilesDeletesOwnedDirectory(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	r := p.store.state.Jobs[id]
+	r.Completed = true
+	p.store.state.Jobs[id] = r
+	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id, "delete_files": true})); err != nil {
+		t.Fatal(err)
+	}
+	want := "/api/v0/files/downloads/directories/" + url.PathEscape(base64.StdEncoding.EncodeToString([]byte(destination(id))))
+	if len(f.deleted) != 1 || f.deleted[0] != want || !p.store.state.Jobs[id].Removed {
+		t.Fatalf("delete path %v, want %q; record %+v", f.deleted, want, p.store.state.Jobs[id])
 	}
 }
 

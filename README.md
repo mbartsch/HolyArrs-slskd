@@ -46,6 +46,9 @@ Set:
 | slskd API key | entered in the secret setting | Read/write API key; never put it in the URL |
 | Completed-download directory | `/downloads` | The absolute `directories.downloads` path **inside slskd** |
 | Keep searches in slskd | off | Leave plugin searches in slskd to investigate them; delete them there yourself |
+| Audio format | any | Return only consistent FLAC or MP3 folders when selected |
+| Minimum MP3 bitrate | 256 kbps | Exclude MP3 folders with unknown or lower reported bitrate; FLAC is unaffected |
+| Maximum releases per search | 100 | Cap results at 1–100 |
 
 Add a **Source** using `plugin://slskd` and download type **soulseek**, with music
 category **3000**. Enable album searches and disable feed checks. Add a

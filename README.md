@@ -34,7 +34,8 @@ Copy real files, not symlinks. Choose **Install from folder**, approve the sourc
 and downloader permissions, and use **Reload** after rebuilding.
 
 In this plugin's server access settings, approve your slskd hostname **and port**,
-such as `slskd:5030`. Use that hostname in the URL, rather than a raw IP.
+such as `slskd:5030`. HolyArrs requires a hostname in these settings. With Docker,
+put both containers on the same network and use the slskd container or service name.
 No outside host or filesystem grant is declared: HolyArrs reads download files
 itself, and the plugin writes only its own state directory.
 
@@ -101,10 +102,17 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   unique slskd batch and destination. Repeated adds and lost responses recover
   that batch instead of queueing another. Back up `HOLYARRS_PLUGIN_DATA/state.json`;
   losing it loses ownership and recovery information for existing downloads.
-- An album finishes only when every selected transfer succeeds. A missing or
-  rejected file fails the album instead of silently importing a partial batch.
-  slskd's scheduled retries remain queued; permanent failures need attention in
-  slskd. Peer reselection is manual.
+- An album finishes when every selected transfer succeeds and each expected file
+  appears at the expected size in the album's slskd download folder. slskd can
+  report success before moving a file, so the plugin gives slskd one minute to
+  place it. Missing files and permanent transfer failures, including aborted
+  transfers, fail the album. Retries scheduled by slskd remain queued.
+- A complete transfer can still lead to a partial import. HolyArrs matches files
+  to MusicBrainz tracks during import and decides when to search again for
+  unfilled tracks. It may grab another full album to fill a missing track.
+  The plugin cannot request a track by MusicBrainz ID or hold an import for a
+  manual match. Check HolyArrs' import plan and keep the original files available
+  for manual import if a track could not be matched.
 - A job whose status cannot be read is reported as paused with the error and
   retried on the next poll. It does not block status updates for other albums.
 - Completed albums are remembered locally and no longer polled in slskd. Removing

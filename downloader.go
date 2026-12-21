@@ -28,6 +28,7 @@ type transfer struct {
 	AverageSpeed     float64    `json:"averageSpeed"`
 	State            string     `json:"state"`
 	NextAttemptAt    *time.Time `json:"nextAttemptAt"`
+	EndedAt          *time.Time `json:"endedAt"`
 }
 type batch struct {
 	ID        string     `json:"id"`
@@ -270,14 +271,64 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		job.State, job.Detail = "failed", "slskd batch is missing; check slskd history retention"
 		return job, nil
 	}
-	job := summarize(p.downloadDir, id, r, combineBatches(batches))
+	combined := combineBatches(batches)
+	job := summarize(p.downloadDir, id, r, combined)
 	if job.State == "finished" && !r.Completed {
+		var dir downloadDirectory
+		_, err := p.slskd.call(ctx, "GET", downloadDirectoryEndpoint(id)+"?recursive=true", nil, &dir)
+		if err != nil && !errors.Is(err, statusError(404)) {
+			return downloadJob{}, err
+		}
+		files := make(map[string]int64)
+		dir.collectFiles("", files)
+		missing := 0
+		for _, f := range job.Files {
+			if files[f.Name] != f.Size {
+				missing++
+			}
+		}
+		if missing > 0 {
+			// slskd records transfer success before moving the file into downloads.
+			moveDeadline := time.Now().Add(-time.Minute)
+			for _, t := range combined.Transfers {
+				if t.EndedAt != nil && t.EndedAt.After(moveDeadline) {
+					job.State, job.Detail = "queued", "waiting for slskd to place completed files in the album download folder"
+					return job, nil
+				}
+			}
+			job.State = "failed"
+			job.Detail = fmt.Sprintf("slskd reported success but %d of %d files are missing or incomplete in the album download folder", missing, len(job.Files))
+			return job, nil
+		}
 		r.Completed = true
 		if err := p.store.saveJob(id, r); err != nil {
 			return downloadJob{}, err
 		}
 	}
 	return job, nil
+}
+
+type downloadDirectory struct {
+	Name  string
+	Files []struct {
+		Name   string
+		Length int64
+	}
+	Directories []downloadDirectory
+}
+
+func (d downloadDirectory) collectFiles(prefix string, files map[string]int64) {
+	for _, f := range d.Files {
+		files[path.Join(prefix, f.Name)] = f.Length
+	}
+	for _, sub := range d.Directories {
+		sub.collectFiles(path.Join(prefix, sub.Name), files)
+	}
+}
+
+func downloadDirectoryEndpoint(id string) string {
+	encoded := base64.StdEncoding.EncodeToString([]byte(destination(id)))
+	return "/api/v0/files/downloads/directories/" + url.PathEscape(encoded)
 }
 
 func (p *plugin) readBatches(ctx context.Context, id string, r record) ([]batch, error) {
@@ -326,7 +377,7 @@ func summarize(root, id string, r record, b batch) downloadJob {
 			transferred = f.Size
 			done++
 		} else if t.NextAttemptAt != nil { /* slskd owns scheduled retries */
-		} else if strings.Contains(t.State, "Errored") || strings.Contains(t.State, "Cancelled") || strings.Contains(t.State, "Rejected") || strings.Contains(t.State, "TimedOut") {
+		} else if strings.Contains(t.State, "Completed") || strings.Contains(t.State, "Errored") || strings.Contains(t.State, "Cancelled") || strings.Contains(t.State, "Rejected") || strings.Contains(t.State, "TimedOut") || strings.Contains(t.State, "Aborted") {
 			failed++
 		} else if strings.Contains(t.State, "InProgress") {
 			active++
@@ -377,9 +428,7 @@ func (p *plugin) remove(ctx context.Context, id string, r record, deleteFiles bo
 		if _, err := p.readBatches(ctx, id, r); err != nil {
 			return err
 		}
-		encoded := base64.StdEncoding.EncodeToString([]byte(destination(id)))
-		endpoint := "/api/v0/files/downloads/directories/" + url.PathEscape(encoded)
-		if _, err := p.slskd.call(ctx, "DELETE", endpoint, nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+		if _, err := p.slskd.call(ctx, "DELETE", downloadDirectoryEndpoint(id), nil, nil); err != nil && !errors.Is(err, statusError(404)) {
 			return err
 		}
 		r.Removed = true

@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestMusicSearchVariants(t *testing.T) {
@@ -147,5 +148,33 @@ func TestAudioFormat(t *testing.T) {
 		if got := audioFormat(name); got != want {
 			t.Errorf("audioFormat(%q) = %q, want %q", name, got, want)
 		}
+	}
+}
+
+// Most searches with results still run after 15 seconds. slskd saves their responses only once they are stopped.
+func TestSearchIsStoppedAndItsResponsesRead(t *testing.T) {
+	defer func(d time.Duration) { searchStop = d }(searchStop)
+	searchStop = 0
+	var stopped atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == "PUT":
+			stopped.Add(1)
+		case r.Method == "GET" && strings.HasSuffix(r.URL.Path, "/responses"):
+			if stopped.Load() == 0 {
+				fmt.Fprint(w, `[]`)
+				return
+			}
+			fmt.Fprint(w, `[{"username":"peer","files":[{"filename":"Artist\\Album\\01.flac","size":100}]}]`)
+		case r.Method == "GET" && stopped.Load() > 0:
+			fmt.Fprint(w, `{"endedAt":"2026-11-30T14:00:00Z"}`)
+		default:
+			fmt.Fprint(w, `{"endedAt":null}`)
+		}
+	}))
+	defer srv.Close()
+	r, err := testPlugin(t, srv).search(context.Background(), "Artist Album")
+	if err != nil || len(r) != 1 || stopped.Load() != 1 {
+		t.Fatalf("responses %v, stops %d, err %v", r, stopped.Load(), err)
 	}
 }

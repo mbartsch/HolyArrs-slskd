@@ -181,7 +181,7 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 	case "get", "remove", "pause", "resume":
 		defer p.lockJob(in.ID)()
 		r, ok := p.store.current().Jobs[in.ID]
-		if !ok || r.Removed || !uuidPattern.MatchString(in.ID) {
+		if !ok || !uuidPattern.MatchString(in.ID) {
 			return nil, errors.New("download not found")
 		}
 		if j.Op == "get" {
@@ -211,7 +211,7 @@ func (p *plugin) add(ctx context.Context, d descriptor, category string, tracks 
 	o, ok := saved.Offers[d.OfferID]
 	o = onlyTracks(o, tracks)
 	for id, r := range saved.Jobs {
-		if r.Removed || r.OfferID != d.OfferID || r.Category != category || ok && !slices.Equal(r.Offer.Files, o.Files) {
+		if r.OfferID != d.OfferID || r.Category != category || ok && !slices.Equal(r.Offer.Files, o.Files) {
 			continue
 		}
 		if found, err := p.addAgain(ctx, id); found || err != nil {
@@ -237,11 +237,11 @@ func (p *plugin) add(ctx context.Context, d descriptor, category string, tracks 
 // addAgain continues an album that is grabbed again. It reports false if that needs a new download.
 func (p *plugin) addAgain(ctx context.Context, id string) (bool, error) {
 	defer p.lockJob(id)()
-	r := p.store.current().Jobs[id]
+	r, ok := p.store.current().Jobs[id]
 	if r.Removing {
 		return false, errors.New("album removal is still pending; retry removal first")
 	}
-	if r.Removed || r.Sent && p.over(ctx, id, r) {
+	if !ok || r.Sent && p.over(ctx, id, r) {
 		return false, nil
 	}
 	if r.Unreachable { // asked again: wait for the peer once more
@@ -262,7 +262,7 @@ func (p *plugin) list(ctx context.Context, category string) []downloadJob {
 	var mu sync.Mutex
 	out, slots := []downloadJob{}, make(chan struct{}, 8)
 	for id, r := range p.store.current().Jobs {
-		if r.Removed || r.Category != category {
+		if r.Category != category {
 			continue
 		}
 		wg.Add(1)
@@ -270,8 +270,8 @@ func (p *plugin) list(ctx context.Context, category string) []downloadJob {
 		go func() {
 			defer func() { <-slots; wg.Done() }()
 			defer p.lockJob(id)()
-			r := p.store.current().Jobs[id]
-			if r.Removed {
+			r, ok := p.store.current().Jobs[id]
+			if !ok { // removed meanwhile
 				return
 			}
 			job, err := p.job(ctx, id, r)

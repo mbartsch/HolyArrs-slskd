@@ -23,7 +23,7 @@ func TestConfiguredValidatesSettings(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if p.slskd.base != "http://slskd:5030/prefix" || p.downloadDir != "/downloads" || !p.keepSearches {
+		if p.slskd.base != "http://slskd:5030/prefix" || p.downloadDir != "/downloads" || !p.keepSearches || p.minBitrate != 0 {
 			t.Fatalf("configured %+v", p)
 		}
 	})

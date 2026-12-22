@@ -319,7 +319,7 @@ func validFile(f remoteFile) bool {
 		}
 	}
 	base := path.Base(n)
-	return base != "/" && base != "." && !strings.ContainsAny(base, `<>:"|?*`) && !strings.HasSuffix(base, ".") && !strings.HasSuffix(base, " ")
+	return base != "/" && base != "."
 }
 
 func words(s string) []string {
@@ -405,7 +405,8 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 		if discFolder.MatchString(path.Base(dir)) {
 			dir = path.Dir(dir)
 		}
-		if len(folderFormats[o.Username+"\x00"+dir]) != 1 || filter.format != "" && !strings.EqualFold(filter.format, audioFormat(o.Files[0].Filename)) {
+		filtered := filter.format != "" || filter.minBitrate > 0
+		if filtered && len(folderFormats[o.Username+"\x00"+dir]) != 1 || filter.format != "" && !strings.EqualFold(filter.format, audioFormat(o.Files[0].Filename)) {
 			continue
 		}
 		sort.Slice(o.Files, func(i, j int) bool { return o.Files[i].Filename < o.Files[j].Filename })

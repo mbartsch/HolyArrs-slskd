@@ -280,7 +280,9 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 			return downloadJob{}, err
 		}
 		files := make(map[string]int64)
-		dir.collectFiles("", files)
+		for _, f := range dir.Files {
+			files[remoteName(f.FullName)] = f.Length
+		}
 		missing := 0
 		for _, f := range job.Files {
 			if files[f.Name] != f.Size {
@@ -308,21 +310,11 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 	return job, nil
 }
 
+// slskd answers ?recursive=true with every file in one flat list; FullName holds its path below the directory.
 type downloadDirectory struct {
-	Name  string
 	Files []struct {
-		Name   string
-		Length int64
-	}
-	Directories []downloadDirectory
-}
-
-func (d downloadDirectory) collectFiles(prefix string, files map[string]int64) {
-	for _, f := range d.Files {
-		files[path.Join(prefix, f.Name)] = f.Length
-	}
-	for _, sub := range d.Directories {
-		sub.collectFiles(path.Join(prefix, sub.Name), files)
+		FullName string
+		Length   int64
 	}
 }
 

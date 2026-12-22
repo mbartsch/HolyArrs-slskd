@@ -48,8 +48,8 @@ Set:
 | Completed-download directory | `/downloads` | The absolute `directories.downloads` path **inside slskd** |
 | File deletion | `remote_file_management: true` | Required in slskd to honor HolyArrs' Remove after import option |
 | Keep searches in slskd | off | Leave plugin searches in slskd to investigate them; delete them there yourself |
-| Audio format | any | Return only consistent FLAC or MP3 folders when selected |
-| Minimum MP3 bitrate | 256 kbps | Exclude MP3 folders with unknown or lower reported bitrate; FLAC is unaffected |
+| Audio format | any | Return only consistent FLAC or MP3 folders when selected; with `any`, a folder that mixes formats gives one result per format |
+| Minimum MP3 bitrate | 0 (off) | When set, exclude MP3 folders with an unknown or lower reported bitrate, and folders that mix formats; VBR files report their average, so 256 also excludes many V0 albums |
 | Maximum releases per search | 100 | Cap results at 1–100 |
 
 Add a **Source** using `plugin://slskd` and download type **soulseek**, with music

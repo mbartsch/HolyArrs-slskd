@@ -134,6 +134,12 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   for manual import if a track could not be matched.
 - An album whose peer is offline when it is added is tried again for 10 minutes, then
   fails so HolyArrs can use another release. Adding the same release again retries it.
+- HolyArrs matches files to the album edition selected in its library, so the disc
+  numbering has to agree. Files numbered `1-01`, `2-01` or in `CD1` and `CD2` folders
+  need an edition with the same discs; files numbered `1` to `13` need a one-disc
+  edition. With the wrong one, the download is complete but HolyArrs can skip tracks,
+  such as all of disc 2. Select the matching edition on the album page and import the
+  download again. The plugin cannot rename a peer's files or choose the edition.
 - A job whose status cannot be read is reported as paused with the error and
   retried on the next poll. It does not block status updates for other albums.
 - Completed albums are remembered locally and no longer polled in slskd. Removing

@@ -3,7 +3,7 @@
 name: slskd-e2e
 services:
   soulfind:
-    image: ghcr.io/soulfind-dev/soulfind:latest
+    image: ghcr.io/soulfind-dev/soulfind@sha256:0b35ad0b23dca5c2b2e198ec5b45e24b2c6e8ae0489c3e387a668105df433536
     tmpfs: ["/data:mode=1777"]
     command: ["soulfind", "--port", "2242"]
   peer:

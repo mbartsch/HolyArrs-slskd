@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -24,7 +25,7 @@ func TestAPIFailureLogs(t *testing.T) {
 		fmt.Fprint(w, "secret-response")
 	}))
 	defer srv.Close()
-	a := api{srv.URL, "Authorization", "Bearer secret-token", srv.Client()}
+	a := api{srv.URL, "Authorization", "Bearer secret-token", srv.Client(), new(atomic.Int64)}
 	_, err := a.call(context.Background(), "POST", "/missing", map[string]string{"key": "secret-input"}, nil)
 	if !errors.Is(err, statusError(404)) {
 		t.Fatalf("HTTP error identity lost: %v", err)
@@ -80,7 +81,7 @@ func TestSlskdErrorsExplainTheLikelyFix(t *testing.T) {
 		{http.StatusForbidden, "DELETE", "/api/v0/files/downloads/directories/abc", "remote_file_management"},
 	} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(tc.status) }))
-		a := api{srv.URL, "X-API-Key", "synthetic", srv.Client()}
+		a := api{srv.URL, "X-API-Key", "synthetic", srv.Client(), new(atomic.Int64)}
 		_, err := a.call(context.Background(), tc.method, tc.path, nil, nil)
 		srv.Close()
 		if !errors.Is(err, statusError(tc.status)) || !strings.Contains(err.Error(), tc.want) {

@@ -434,7 +434,7 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		}
 		if missing > 0 {
 			// slskd records transfer success before moving the file into downloads.
-			moveDeadline := time.Now().Add(-time.Minute)
+			moveDeadline := p.slskd.now().Add(-time.Minute)
 			for _, t := range combined.Transfers {
 				if t.EndedAt != nil && t.EndedAt.After(moveDeadline) {
 					job.State, job.Detail = "queued", "waiting for slskd to place completed files in the album download folder"
@@ -507,7 +507,7 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 			return job, nil
 		default:
 			failed[f.Filename] = true
-			recent = recent || t.EndedAt != nil && time.Since(*t.EndedAt) < retryWait
+			recent = recent || t.EndedAt != nil && p.slskd.now().Sub(*t.EndedAt) < retryWait
 			if t.EndedAt != nil && t.EndedAt.After(ended) {
 				ended = *t.EndedAt
 			}
@@ -531,7 +531,7 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 	for _, d := range user.Directories {
 		for _, t := range d.Files {
 			if failed[t.Filename] && !strings.Contains(t.State, "Completed") {
-				if !ended.IsZero() && time.Since(ended) > outsideWait {
+				if !ended.IsZero() && p.slskd.now().Sub(ended) > outsideWait {
 					giveUp.Detail = "another slskd download of the same files did not end in 24 hours; pick another release"
 					return giveUp, nil
 				}

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestConfiguredValidatesSettings(t *testing.T) {
@@ -60,4 +62,23 @@ func TestConfiguredValidatesSettings(t *testing.T) {
 			t.Fatalf("error %v", err)
 		}
 	})
+}
+
+// The plugin catalog refuses longer texts, which is only noticed after a release.
+func TestManifestFitsCatalogLimits(t *testing.T) {
+	var m struct {
+		HowItWorks []string `json:"how_it_works"`
+		WhatsNew   string   `json:"whats_new"`
+	}
+	if err := json.Unmarshal(pluginManifest, &m); err != nil || len(m.HowItWorks) == 0 {
+		t.Fatalf("manifest: %+v %v", m, err)
+	}
+	if n := utf8.RuneCountInString(m.WhatsNew); n == 0 || n > 300 {
+		t.Errorf("whats_new has %d characters, limit 300", n)
+	}
+	for i, step := range m.HowItWorks {
+		if n := utf8.RuneCountInString(step); n > 160 {
+			t.Errorf("how_it_works step %d has %d characters, limit 160", i+1, n)
+		}
+	}
 }

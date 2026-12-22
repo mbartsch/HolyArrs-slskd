@@ -560,11 +560,11 @@ func TestConfiguredHooksPollAndStop(t *testing.T) {
 	var mu sync.Mutex
 	served := map[string]bool{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/api/v0/transfers/downloads" {
+		if r.URL.Path == "/api/v0/application" {
 			if r.Header.Get("X-API-Key") != "secret" {
 				t.Error("missing slskd key")
 			}
-			fmt.Fprint(w, `{}`)
+			fmt.Fprint(w, `{"server":{"isLoggedIn":true}}`)
 			return
 		}
 		if r.Header.Get("Authorization") != "Bearer token" {
@@ -1403,5 +1403,25 @@ func TestRemovedAlbumsLeaveTheStateFile(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(path); string(b) != `{"offers":{},"jobs":{}}` {
 		t.Fatalf("saved %s", b)
+	}
+}
+
+func TestHealthNeedsSoulseekLogin(t *testing.T) {
+	body := `{"server":{"state":"Disconnected","isLoggedIn":false}}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v0/application" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		fmt.Fprint(w, body)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	if _, err := p.downloader(context.Background(), request("health", nil)); err == nil || !strings.Contains(err.Error(), "Disconnected") {
+		t.Fatalf("slskd without Soulseek is healthy: %v", err)
+	}
+	body = `{"server":{"state":"Connected, LoggedIn","isLoggedIn":true}}`
+	if _, err := p.downloader(context.Background(), request("health", nil)); err != nil {
+		t.Fatal(err)
 	}
 }

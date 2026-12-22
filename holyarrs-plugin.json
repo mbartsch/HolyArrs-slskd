@@ -1,7 +1,7 @@
 {
   "id": "slskd",
   "name": "Soulseek (slskd)",
-  "version": "0.2.7",
+  "version": "0.2.8",
   "author": "mbartsch",
   "description": "Search for music albums on Soulseek and download them through your slskd server.",
   "long_description": "Adds a music source and downloader using an existing slskd 0.26.2 or newer server. Groups audio files by peer, album folder and format. HolyArrs imports completed albums using its normal music importer. Requires a shared completed-download folder. Does not verify album completeness or audio fingerprints.",
@@ -14,7 +14,7 @@
     "Enable album searches, leave source feed checks off, and select an album to download.",
     "Match the HolyArrs album edition to the files: 2-CD for 1-01, 2-01 or CD1, CD2; one disc for 1 to 13. Otherwise tracks can be skipped at import."
   ],
-  "whats_new": "Adds multi-disc downloads and optional quality filters. Fixes CD1/CD2 albums ending as failed and tracks with ? or : in their names being left out. Reports aborted transfers and offline peers as failed. Can delete downloads after import when slskd remote file management is on.",
+  "whats_new": "Failed files are tried again in the same album folder, up to twice, so albums stay together after a slskd restart or a dropped transfer. Do not use Retry in slskd for these albums.",
   "category": "Downloads",
   "developers": ["mbartsch"],
   "licence": "AGPL-3.0-only",

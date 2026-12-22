@@ -1039,3 +1039,133 @@ func TestAddQueuesOnlyWantedTracks(t *testing.T) {
 		t.Fatal("saved offer lost files")
 	}
 }
+
+func TestFailedFilesAreRetriedInTheSameFolder(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	loose := ""
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v0/transfers/downloads/peer" {
+			fmt.Fprintf(w, `{"directories":[{"files":[{"filename":"Music\\Artist\\Album\\02.flac","state":%q}]}]}`, loose)
+			return
+		}
+		f.serve(w, r)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	list := func() downloadJob {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.([]downloadJob)[0]
+	}
+	end := func(batchID string, i int, state string, ago time.Duration) {
+		at := time.Now().Add(-ago)
+		f.batches[batchID].Transfers[i].State, f.batches[batchID].Transfers[i].EndedAt = state, &at
+	}
+	expect := func(step, state string, posts int) {
+		t.Helper()
+		if j := list(); j.State != state || f.posts != posts {
+			t.Fatalf("%s: %+v posts=%d", step, j, f.posts)
+		}
+	}
+	end(id, 1, "Completed, Errored", time.Hour)
+	expect("other file still queued", "downloading", 1)
+	end(id, 0, "Completed, Succeeded", time.Hour)
+	end(id, 1, "Completed, Errored", 0)
+	expect("failed just now", "queued", 1)
+	end(id, 1, "Completed, Errored", time.Hour)
+	loose = "InProgress"
+	expect("same file downloading outside the batch", "queued", 1)
+	loose = "Completed, Succeeded"
+	f.lostReply = true
+	expect("retry with a lost reply", "paused", 2)
+	expect("retry found again", "queued", 2)
+	batches := p.store.state.Jobs[id].Batches
+	retry := batches[len(batches)-1]
+	if len(batches) != 2 || retry.Destination != destination(id) || len(retry.Files) != 1 || retry.Files[0].Size != 200 {
+		t.Fatalf("retry batch: %+v", batches)
+	}
+	end(retry.ID, 0, "Completed, Rejected", time.Hour)
+	expect("second retry", "queued", 3)
+	batches = p.store.state.Jobs[id].Batches
+	end(batches[2].ID, 0, "Completed, Rejected", time.Hour)
+	expect("no retries left", "failed", 3)
+	end(batches[2].ID, 0, "Completed, Succeeded", time.Hour)
+	f.directory = map[string]string{downloadDirectoryEndpoint(id): `{"files":[{"fullName":"01.flac","length":100},{"fullName":"02.flac","length":200}]}`}
+	expect("retry succeeded", "finished", 3)
+}
+
+func TestCancelledFilesAreNotRetried(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	if _, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"})); err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range f.batches {
+		b.Transfers[0].State, b.Transfers[1].State = "Completed, Succeeded", "Completed, Cancelled"
+	}
+	answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+	if err != nil || answer.([]downloadJob)[0].State != "failed" || f.posts != 1 {
+		t.Fatalf("cancelled file: %+v %v posts=%d", answer, err, f.posts)
+	}
+}
+
+func TestRetryWaitsForAnOfflinePeer(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	offline := false
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && offline {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		f.serve(w, r)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	ended := time.Now().Add(-time.Hour)
+	for _, b := range f.batches {
+		for i := range b.Transfers {
+			b.Transfers[i].State, b.Transfers[i].EndedAt = "Completed, Errored", &ended
+		}
+	}
+	r := p.store.state.Jobs[id]
+	r.Created = time.Now().Add(-time.Hour).Unix()
+	r.Unreachable = true // saved by 0.2.7 for an album whose peer came back
+	p.store.state.Jobs[id] = r
+	expect := func(step, state string) {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		if err != nil || answer.([]downloadJob)[0].State != state {
+			t.Fatalf("%s: %+v %v", step, answer, err)
+		}
+	}
+	offline = true
+	expect("retry", "paused")
+	expect("peer still offline", "paused")
+	r = p.store.state.Jobs[id]
+	r.Queued = time.Now().Add(-peerWait).Unix() - 1
+	p.store.state.Jobs[id] = r
+	expect("peer offline too long", "failed")
+	r = p.store.state.Jobs[id]
+	r.Queued, r.Unreachable = time.Now().Unix(), false
+	p.store.state.Jobs[id] = r
+	offline = false
+	expect("peer came back", "queued")
+}

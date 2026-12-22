@@ -124,8 +124,14 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
 - An album finishes when every selected transfer succeeds and each expected file
   appears at the expected size in the album's slskd download folder. slskd can
   report success before moving a file, so the plugin gives slskd one minute to
-  place it. Missing files and permanent transfer failures, including aborted
-  transfers, fail the album. Retries scheduled by slskd remain queued.
+  place it. Retries scheduled by slskd remain queued.
+- When files fail, abort or lose their batch, the plugin waits for the album's other
+  files, then queues the failed ones again in the same album folder, up to twice. If
+  files still fail, so does the album. Files cancelled in slskd are not tried again.
+- Do not use **Retry** in slskd for these albums. It starts a download outside the batch,
+  so the file lands in slskd's default folder. slskd does the same when it restarts during
+  a download. The plugin waits for such copies to end and downloads the files again into
+  the album folder; the extra copies stay in slskd's default folder.
 - A complete transfer can still lead to a partial import. HolyArrs matches files
   to MusicBrainz tracks during import and decides when to search again for
   unfilled tracks. It may grab another full album to fill a missing track, because
@@ -137,6 +143,7 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   for manual import if a track could not be matched.
 - An album whose peer is offline when it is added is tried again for 10 minutes, then
   fails so HolyArrs can use another release. Adding the same release again retries it.
+  Trying failed files again waits for an offline peer in the same way.
 - HolyArrs matches files to the album edition selected in its library, so the disc
   numbering has to agree. Files numbered `1-01`, `2-01` or in `CD1` and `CD2` folders
   need an edition with the same discs; files numbered `1` to `13` need a one-disc

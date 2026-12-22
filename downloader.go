@@ -55,7 +55,7 @@ type downloadJob struct {
 	AddedAt                                   int64
 }
 
-// peerWait is how long an album waits for an offline peer before it fails.
+// peerWait is how long an album, or a retry of its files, waits for an offline peer before it fails.
 const peerWait = 10 * time.Minute
 
 type wantedTrack struct {
@@ -108,6 +108,12 @@ func isTrack(f remoteFile, t wantedTrack) bool {
 	return len(title) > 0 && before > 0 && slices.Equal(name[before:], title) &&
 		slices.ContainsFunc(name[:before], func(w string) bool { n, err := strconv.Atoi(w); return err == nil && n == t.Number })
 }
+
+// Failed files are queued again this often, and this long after they failed.
+const (
+	maxRetries = 2
+	retryWait  = time.Minute
+)
 
 func destination(id string) string { return "holyarrs/" + id }
 
@@ -277,7 +283,7 @@ func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
 			}
 		}
 	}
-	r.Sent = true
+	r.Sent, r.Unreachable = true, false
 	return p.store.saveJob(id, r)
 }
 
@@ -319,7 +325,7 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 	if !r.Sent && !r.Removing {
 		if !r.Unreachable {
 			err := p.ensureBatch(ctx, id, r)
-			if err != nil && (!errors.Is(err, statusError(404)) || time.Since(time.Unix(r.Created, 0)) < peerWait) {
+			if err != nil && (!errors.Is(err, statusError(404)) || time.Since(time.Unix(max(r.Created, r.Queued), 0)) < peerWait) {
 				return downloadJob{}, err
 			}
 			if err != nil {
@@ -347,6 +353,9 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 	}
 	combined := combineBatches(batches)
 	job := summarize(p.downloadDir, id, r, combined)
+	if job.State == "failed" && !r.Removing {
+		return p.retryFailed(ctx, id, r, combined, job)
+	}
 	if job.State == "finished" && !r.Completed {
 		var dir downloadDirectory
 		_, err := p.slskd.call(ctx, "GET", downloadDirectoryEndpoint(id)+"?recursive=true", nil, &dir)
@@ -382,6 +391,86 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		}
 	}
 	return job, nil
+}
+
+// retryFailed queues an album's failed files again in a new batch with the same folder.
+// slskd's own Retry button and its restart drop the batch, so their files land elsewhere.
+func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, job downloadJob) (downloadJob, error) {
+	if r.Retries >= maxRetries {
+		return job, nil
+	}
+	last := map[string]transfer{}
+	for _, t := range b.Transfers {
+		last[t.Filename] = t
+	}
+	failed := map[string]bool{}
+	active, recent := false, false
+	for _, f := range r.Offer.Files {
+		t, ok := last[f.Filename]
+		switch {
+		case strings.Contains(t.State, "Succeeded"):
+		case ok && !gaveUp(t):
+			active = true
+		case strings.Contains(t.State, "Cancelled"): // someone stopped it in slskd
+			return job, nil
+		default:
+			failed[f.Filename] = true
+			recent = recent || t.EndedAt != nil && time.Since(*t.EndedAt) < retryWait
+		}
+	}
+	job.State, job.Detail = "queued", fmt.Sprintf("%d album files failed; the plugin will try them again", len(failed))
+	if active {
+		job.State = "downloading"
+	}
+	if active || recent {
+		return job, nil
+	}
+	// slskd skips a file it is already downloading, so wait for a copy started outside the batch.
+	var user struct {
+		Directories []struct{ Files []transfer }
+	}
+	_, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads/"+url.PathEscape(r.Offer.Username), nil, &user)
+	if err != nil && !errors.Is(err, statusError(404)) {
+		return downloadJob{}, err
+	}
+	for _, d := range user.Directories {
+		for _, t := range d.Files {
+			if failed[t.Filename] && !strings.Contains(t.State, "Completed") {
+				job.Detail = "waiting for another slskd download of the same files to end"
+				return job, nil
+			}
+		}
+	}
+	if len(r.Batches) == 0 { // saved before multi-disc support
+		r.Batches = []batchRecord{{ID: id, Destination: destination(id), Files: r.Offer.Files}}
+	}
+	again := map[string][]remoteFile{}
+	for _, br := range r.Batches {
+		for _, f := range br.Files {
+			if failed[f.Filename] {
+				again[br.Destination] = append(again[br.Destination], f)
+				delete(failed, f.Filename)
+			}
+		}
+	}
+	r.Batches = slices.Clone(r.Batches)
+	for dest, files := range again {
+		r.Batches = append(r.Batches, batchRecord{ID: uuid(), Destination: dest, Files: files})
+	}
+	r.Retries++
+	r.Queued, r.Unreachable = time.Now().Unix(), false
+	r.Sent = false // ensureBatch creates the new batches, also after a restart
+	if err := p.store.saveJob(id, r); err != nil {
+		return downloadJob{}, err
+	}
+	return job, p.ensureBatch(ctx, id, r)
+}
+
+// gaveUp reports whether a transfer ended without success and slskd will not try it again.
+func gaveUp(t transfer) bool {
+	return t.NextAttemptAt == nil && !strings.Contains(t.State, "Succeeded") && slices.ContainsFunc(
+		[]string{"Completed", "Errored", "Cancelled", "Rejected", "TimedOut", "Aborted"},
+		func(s string) bool { return strings.Contains(t.State, s) })
 }
 
 // slskd answers ?recursive=true with every file in one flat list; FullName holds its path below the directory.
@@ -442,10 +531,9 @@ func summarize(root, id string, r record, b batch) downloadJob {
 		if strings.Contains(t.State, "Succeeded") {
 			transferred = f.Size
 			done++
-		} else if t.NextAttemptAt != nil { /* slskd owns scheduled retries */
-		} else if strings.Contains(t.State, "Completed") || strings.Contains(t.State, "Errored") || strings.Contains(t.State, "Cancelled") || strings.Contains(t.State, "Rejected") || strings.Contains(t.State, "TimedOut") || strings.Contains(t.State, "Aborted") {
+		} else if gaveUp(t) {
 			failed++
-		} else if strings.Contains(t.State, "InProgress") {
+		} else if t.NextAttemptAt == nil && strings.Contains(t.State, "InProgress") {
 			active++
 		}
 		if !ok {
@@ -476,7 +564,7 @@ func summarize(root, id string, r record, b batch) downloadJob {
 		j.Detail = fmt.Sprintf("slskd did not queue %d of %d files; album is incomplete", missing, len(r.Offer.Files))
 	case failed > 0:
 		j.State = "failed"
-		j.Detail = fmt.Sprintf("%d album files failed; retry them in slskd", failed)
+		j.Detail = fmt.Sprintf("%d album files failed; pick another release", failed)
 	case active > 0:
 		j.State = "downloading"
 		j.Detail = "downloading from Soulseek peer"

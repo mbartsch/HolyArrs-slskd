@@ -1087,6 +1087,8 @@ func TestFailedFilesAreRetriedInTheSameFolder(t *testing.T) {
 	end(id, 1, "Completed, Errored", time.Hour)
 	loose = "InProgress"
 	expect("same file downloading outside the batch", "queued", 1)
+	end(id, 1, "Completed, Errored", outsideWait+time.Hour)
+	expect("outside copy never ends", "failed", 1)
 	loose = "Completed, Succeeded"
 	f.lostReply = true
 	expect("retry with a lost reply", "paused", 2)

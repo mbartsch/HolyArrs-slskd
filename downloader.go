@@ -142,8 +142,17 @@ func destination(id string) string { return "holyarrs/" + id }
 
 func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 	if j.Op == "health" {
-		if _, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads", nil, nil); err != nil {
+		var app struct {
+			Server struct {
+				State      string `json:"state"`
+				IsLoggedIn bool   `json:"isLoggedIn"`
+			} `json:"server"`
+		}
+		if _, err := p.slskd.call(ctx, "GET", "/api/v0/application", nil, &app); err != nil {
 			return nil, err
+		}
+		if !app.Server.IsLoggedIn {
+			return nil, fmt.Errorf("slskd is not logged in to Soulseek (%s); check its connection and Soulseek account", app.Server.State)
 		}
 		var manifest struct {
 			Version string `json:"version"`

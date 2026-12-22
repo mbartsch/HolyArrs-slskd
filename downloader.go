@@ -499,6 +499,9 @@ func (p *plugin) readBatches(ctx context.Context, id string, r record) ([]batch,
 		}
 		seen[br.ID] = true
 		b, err := p.readBatchRecord(ctx, id, br, r)
+		if r.Removing && errors.Is(err, statusError(404)) {
+			continue // the other batches still have to be cancelled
+		}
 		if err != nil {
 			return nil, err
 		}

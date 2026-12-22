@@ -1197,3 +1197,25 @@ func TestRemoveUnfinishedAlbumCancelsThenDeletesFiles(t *testing.T) {
 		t.Fatalf("deleted %v", f.deleted)
 	}
 }
+
+func TestRemoveCancelsOtherDiscsWhenOneBatchIsMissing(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	o := offer{Username: "peer", Title: "Album", Files: []remoteFile{{`A\CD1\1.flac`, 1}, {`A\CD2\1.flac`, 2}, {`A\CD3\1.flac`, 3}}, Paths: []string{"CD1", "CD2", "CD3"}, Created: time.Now().Unix()}
+	p.store.state.Offers[offerID(o)] = o
+	file, _ := json.Marshal(descriptor{offerID(o)})
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": file, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	delete(f.batches, p.store.state.Jobs[id].Batches[1].ID)
+	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id})); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 2 || !p.store.state.Jobs[id].Removed {
+		t.Fatalf("cancelled %v", f.deleted)
+	}
+}

@@ -289,31 +289,12 @@ func (p *plugin) list(ctx context.Context, category string) []downloadJob {
 	return out
 }
 
-func (p *plugin) readBatch(ctx context.Context, id string, r record) (batch, error) {
-	if len(r.Batches) != 0 {
-		return p.readBatchRecord(ctx, id, r.Batches[0], r)
+// batchesOf gives the album's batches; one saved before multi-disc support has a single batch under its own ID.
+func batchesOf(id string, r record) []batchRecord {
+	if len(r.Batches) == 0 {
+		return []batchRecord{{ID: id, Destination: destination(id), Files: r.Offer.Files}}
 	}
-	var b batch
-	_, err := p.slskd.call(ctx, "GET", "/api/v0/transfers/downloads/batches/"+id, nil, &b)
-	if err != nil {
-		return b, err
-	}
-	if b.ID != id || b.Username != r.Offer.Username || b.Options.Destination != destination(id) {
-		return b, errors.New("slskd batch identity or destination changed; refusing to use it")
-	}
-	expected := map[string]int64{}
-	for _, f := range r.Offer.Files {
-		expected[f.Filename] = f.Size
-	}
-	seen := map[string]bool{}
-	for _, t := range b.Transfers {
-		size, ok := expected[t.Filename]
-		if !uuidPattern.MatchString(t.ID) || t.BatchID != id || !ok || size != t.Size || seen[t.Filename] {
-			return b, errors.New("slskd batch contains unexpected transfers; refusing to use it")
-		}
-		seen[t.Filename] = true
-	}
-	return b, nil
+	return r.Batches
 }
 
 func (p *plugin) ensureBatch(ctx context.Context, id string, r record) error {
@@ -539,9 +520,7 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 			}
 		}
 	}
-	if len(r.Batches) == 0 { // saved before multi-disc support
-		r.Batches = []batchRecord{{ID: id, Destination: destination(id), Files: r.Offer.Files}}
-	}
+	r.Batches = slices.Clone(batchesOf(id, r))
 	again := map[string][]remoteFile{}
 	for _, br := range r.Batches {
 		for _, f := range br.Files {
@@ -551,7 +530,6 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 			}
 		}
 	}
-	r.Batches = slices.Clone(r.Batches)
 	for dest, files := range again {
 		r.Batches = append(r.Batches, batchRecord{ID: uuid(), Destination: dest, Files: files})
 	}
@@ -585,13 +563,9 @@ func downloadDirectoryEndpoint(id string) string {
 }
 
 func (p *plugin) readBatches(ctx context.Context, id string, r record) ([]batch, error) {
-	if len(r.Batches) == 0 {
-		b, err := p.readBatch(ctx, id, r)
-		return []batch{b}, err
-	}
 	var out []batch
 	seen := map[string]bool{}
-	for _, br := range r.Batches {
+	for _, br := range batchesOf(id, r) {
 		if seen[br.ID] {
 			return nil, errors.New("saved slskd batch identity is duplicated")
 		}

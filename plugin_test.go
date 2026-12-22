@@ -1344,3 +1344,37 @@ func TestSameGrabTwiceAtOnceQueuesOneAlbum(t *testing.T) {
 		t.Fatalf("%d albums, %d batches", len(p.store.state.Jobs), f.posts)
 	}
 }
+
+func TestAlbumSavedWithoutBatchesIsStillReadAndRetried(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	r := p.store.state.Jobs[id]
+	r.Batches = nil // as saved by the first versions
+	p.store.state.Jobs[id] = r
+	get := func() downloadJob {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("get", map[string]string{"id": id}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.(downloadJob)
+	}
+	if j := get(); j.State != "queued" {
+		t.Fatalf("status: %+v", j)
+	}
+	ended := time.Now().Add(-time.Hour)
+	f.batches[id].Transfers[0].State = "Completed, Succeeded"
+	f.batches[id].Transfers[1].State, f.batches[id].Transfers[1].EndedAt = "Completed, Errored", &ended
+	get()
+	if b := p.store.state.Jobs[id].Batches; f.posts != 2 || len(b) != 2 || b[0].ID != id || b[1].Destination != destination(id) || len(b[1].Files) != 1 {
+		t.Fatalf("retry: posts %d, batches %+v", f.posts, b)
+	}
+}

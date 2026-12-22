@@ -364,7 +364,7 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id})); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.deleted) != 0 || !p.store.state.Jobs[id].Removed || len(f.batches[id].Transfers) != 2 {
+	if len(f.deleted) != 0 || kept(p, id) || len(f.batches[id].Transfers) != 2 {
 		t.Fatalf("removal: %+v", f.deleted)
 	}
 	if _, err := p.downloader(context.Background(), request("get", map[string]string{"id": id})); err == nil {
@@ -501,7 +501,7 @@ func TestRemoveCompletedFilesDeletesOwnedDirectory(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := "/api/v0/files/downloads/directories/" + url.PathEscape(base64.StdEncoding.EncodeToString([]byte(destination(id))))
-	if len(f.deleted) != 1 || f.deleted[0] != want || !p.store.state.Jobs[id].Removed {
+	if len(f.deleted) != 1 || f.deleted[0] != want || kept(p, id) {
 		t.Fatalf("delete path %v, want %q; record %+v", f.deleted, want, p.store.state.Jobs[id])
 	}
 }
@@ -1192,14 +1192,14 @@ func TestRemoveUnfinishedAlbumCancelsThenDeletesFiles(t *testing.T) {
 	}
 	id := answer.(map[string]string)["id"]
 	remove := request("remove", map[string]any{"id": id, "delete_files": true})
-	if _, err := p.downloader(context.Background(), remove); err == nil || !strings.Contains(err.Error(), "unsupported") || len(f.deleted) != 2 || p.store.state.Jobs[id].Removed {
+	if _, err := p.downloader(context.Background(), remove); err == nil || !strings.Contains(err.Error(), "unsupported") || len(f.deleted) != 2 || !kept(p, id) {
 		t.Fatalf("deletion denied: %v, deleted %v", err, f.deleted)
 	}
 	denied, f.deleted = false, nil
 	if _, err := p.downloader(context.Background(), remove); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.deleted) != 3 || f.deleted[2] != downloadDirectoryEndpoint(id) || !p.store.state.Jobs[id].Removed {
+	if len(f.deleted) != 3 || f.deleted[2] != downloadDirectoryEndpoint(id) || kept(p, id) {
 		t.Fatalf("deleted %v", f.deleted)
 	}
 }
@@ -1221,7 +1221,7 @@ func TestRemoveCancelsOtherDiscsWhenOneBatchIsMissing(t *testing.T) {
 	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id})); err != nil {
 		t.Fatal(err)
 	}
-	if len(f.deleted) != 2 || !p.store.state.Jobs[id].Removed {
+	if len(f.deleted) != 2 || kept(p, id) {
 		t.Fatalf("cancelled %v", f.deleted)
 	}
 }
@@ -1376,5 +1376,32 @@ func TestAlbumSavedWithoutBatchesIsStillReadAndRetried(t *testing.T) {
 	get()
 	if b := p.store.state.Jobs[id].Batches; f.posts != 2 || len(b) != 2 || b[0].ID != id || b[1].Destination != destination(id) || len(b[1].Files) != 1 {
 		t.Fatalf("retry: posts %d, batches %+v", f.posts, b)
+	}
+}
+
+func kept(p *plugin, id string) bool { _, ok := p.store.state.Jobs[id]; return ok }
+
+func TestRemovedAlbumsLeaveTheStateFile(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "state.json")
+	if err := os.WriteFile(path, []byte(`{"offers":{},"jobs":{"old":{"removed":true},"live":{"sent":true}}}`), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, remove := range []string{"", "live"} {
+		s, err := openStore(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, old := s.state.Jobs["old"]; old || len(s.state.Jobs) != 1 {
+			t.Fatalf("albums removed by an older version: %+v", s.state.Jobs)
+		}
+		if remove != "" {
+			if err := s.saveJob(remove, record{Removed: true}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if b, _ := os.ReadFile(path); string(b) != `{"offers":{},"jobs":{}}` {
+		t.Fatalf("saved %s", b)
 	}
 }

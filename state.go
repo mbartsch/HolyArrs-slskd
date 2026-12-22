@@ -82,6 +82,8 @@ func openStore(dir string) (*store, error) {
 	if err := json.Unmarshal(b, &s.state); err != nil || s.state.Offers == nil || s.state.Jobs == nil {
 		return nil, errors.New("plugin state is invalid; restore state.json from backup before starting")
 	}
+	// Versions before 0.2.8 kept removed albums.
+	maps.DeleteFunc(s.state.Jobs, func(_ string, r record) bool { return r.Removed })
 	return s, nil
 }
 
@@ -126,12 +128,16 @@ func (s *store) current() state {
 	return s.state
 }
 
-// saveJob persists one download record; called with the job locked (see lockJob) and mu free.
+// saveJob persists one download record, or deletes it once removed; called with the job locked (see lockJob) and mu free.
 func (s *store) saveJob(id string, r record) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	next := s.copy()
-	next.Jobs[id] = r
+	if r.Removed {
+		delete(next.Jobs, id)
+	} else {
+		next.Jobs[id] = r
+	}
 	return s.save(next)
 }
 

@@ -170,6 +170,9 @@ func commonAlbumTitle(album string) bool {
 	return false
 }
 
+// searchStop is when the plugin stops a search that still gets responses; tests shorten it.
+var searchStop = 15 * time.Second
+
 func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, error) {
 	id := uuid()
 	defer func() {
@@ -200,7 +203,7 @@ func (p *plugin) search(ctx context.Context, text string) ([]searchResponse, err
 		return s.EndedAt != nil, err
 	}
 	done := false
-	for deadline, cancelled := time.Now().Add(15*time.Second), false; !done; {
+	for deadline, cancelled := time.Now().Add(searchStop), false; !done; {
 		if time.Now().After(deadline) {
 			if cancelled {
 				break // return whatever slskd has saved

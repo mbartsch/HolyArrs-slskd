@@ -95,7 +95,7 @@ func configured() (*plugin, error) {
 	if format != "FLAC" && format != "MP3" {
 		format = ""
 	}
-	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), keepSearches: setting("KEEP_SEARCHES") == "true", audioFormat: format, minBitrate: min(settingInt(setting("MIN_BITRATE"), 256), 1000), maxReleases: min(settingInt(setting("MAX_RELEASES"), 100), 100)}, nil
+	return &plugin{slskd: api{slskdURL, "X-API-Key", key, client}, holy: api{holyURL, "Authorization", "Bearer " + token, client}, store: s, downloadDir: path.Clean(dir), aliases: parseAliases(setting("ARTIST_ALIASES")), keepSearches: setting("KEEP_SEARCHES") == "true", audioFormat: format, minBitrate: min(settingInt(setting("MIN_BITRATE"), 0), 1000), maxReleases: min(settingInt(setting("MAX_RELEASES"), 100), 100)}, nil
 }
 
 func settingInt(s string, fallback int) int {

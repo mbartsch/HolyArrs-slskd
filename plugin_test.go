@@ -64,7 +64,12 @@ func TestGroupingAndSafePaths(t *testing.T) {
 	if len(got) != 1 || reflect.DeepEqual(got[0].Paths[0], got[0].Paths[1]) {
 		t.Fatalf("disc filename collision should be preserved in separate folders: %+v", got)
 	}
-	for _, bad := range []remoteFile{{"a/../b.flac", 1}, {"a/track\n.flac", 1}, {"a/evil?.flac", 1}, {"a/track.flac", 0}, {"a/track.flac", 1 << 41}} {
+	for _, good := range []string{`a\Who Are You?.flac`, `a\Part: Two.flac`, `a/"Heroes" <live> *|*.flac`} {
+		if !validFile(remoteFile{good, 1}) {
+			t.Errorf("name slskd can save was dropped: %q", good)
+		}
+	}
+	for _, bad := range []remoteFile{{"a/../b.flac", 1}, {"a/track\n.flac", 1}, {"a/track.flac", 0}, {"a/track.flac", 1 << 41}} {
 		if validFile(bad) {
 			t.Errorf("unsafe file accepted: %+v", bad)
 		}
@@ -239,7 +244,7 @@ func TestListContinuesAfterJobError(t *testing.T) {
 			return
 		}
 		if r.Method == "GET" && r.URL.RequestURI() == downloadDirectoryEndpoint(goodID)+"?recursive=true" {
-			fmt.Fprint(w, `{"files":[{"name":"01.flac","length":100}]}`)
+			fmt.Fprint(w, `{"files":[{"name":"01.flac","fullName":"01.flac","length":100}]}`)
 			return
 		}
 		w.WriteHeader(http.StatusNotFound)
@@ -247,7 +252,7 @@ func TestListContinuesAfterJobError(t *testing.T) {
 	defer srv.Close()
 	p := testPlugin(t, srv)
 	p.store.state.Jobs[goodID] = record{Offer: o, Category: "music", Sent: true}
-	p.store.state.Jobs[badID] = record{Offer: o, Category: "music"}
+	p.store.state.Jobs[badID] = record{Offer: o, Category: "music", Created: time.Now().Unix()}
 	for range 2 {
 		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
 		if err != nil {
@@ -318,7 +323,7 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	ended := time.Now()
 	b.Transfers[1].EndedAt = &ended
 	f.batches[id] = b
-	f.directory = map[string]string{downloadDirectoryEndpoint(id): `{"files":[{"name":"01.flac","length":100}]}`}
+	f.directory = map[string]string{downloadDirectoryEndpoint(id): `{"files":[{"name":"01.flac","fullName":"01.flac","length":100}]}`}
 	f.mu.Unlock()
 	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
 	if err != nil || answer.(downloadJob).State != "queued" || p.store.state.Jobs[id].Completed {
@@ -332,7 +337,7 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 		t.Fatalf("misplaced file accepted: %+v, %v", answer, err)
 	}
 	f.mu.Lock()
-	f.directory[downloadDirectoryEndpoint(id)] = `{"files":[{"name":"01.flac","length":100},{"name":"02.flac","length":200}]}`
+	f.directory[downloadDirectoryEndpoint(id)] = `{"files":[{"name":"01.flac","fullName":"01.flac","length":100},{"name":"02.flac","fullName":"02.flac","length":200}]}`
 	f.mu.Unlock()
 	answer, err = p.downloader(context.Background(), request("get", map[string]string{"id": id}))
 	if err != nil || answer.(downloadJob).State != "finished" || answer.(downloadJob).Progress != 1 {
@@ -408,9 +413,10 @@ func TestMultiDiscCreatesOwnedBatchesAndReportsRelativePaths(t *testing.T) {
 	for _, br := range r.Batches {
 		f.batches[br.ID].Transfers[0].State = "Completed, Succeeded"
 	}
-	f.directory = map[string]string{downloadDirectoryEndpoint(jobID): `{"directories":[
-		{"name":"CD1","files":[{"name":"01.flac","length":100}]},
-		{"name":"CD2","files":[{"name":"01.flac","length":200}]}]}`}
+	f.directory = map[string]string{downloadDirectoryEndpoint(jobID): `{"name":"album","fullName":"","files":[
+		{"name":"01.flac","fullName":"CD1/01.flac","length":100},
+		{"name":"01.flac","fullName":"CD2/01.flac","length":200}],
+		"directories":[{"name":"CD1","fullName":"CD1"},{"name":"CD2","fullName":"CD2"}]}`}
 	f.mu.Unlock()
 	job, err = p.job(context.Background(), jobID, r)
 	if err != nil || job.State != "finished" {
@@ -868,6 +874,12 @@ func TestSearchFiltersExcludeMixedFormatsAndLowBitrate(t *testing.T) {
 	if got := groupOffers([]searchResponse{r}, "Band", "Band Album", searchFilter{minBitrate: 256}); len(got) != 0 {
 		t.Fatalf("mixed-format folder returned: %+v", got)
 	}
+	if got := groupOffers([]searchResponse{r}, "Band", "Band Album", searchFilter{format: "FLAC"}); len(got) != 0 {
+		t.Fatalf("mixed-format folder returned for a format filter: %+v", got)
+	}
+	if got := groupOffers([]searchResponse{r}, "Band", "Band Album", searchFilter{}); len(got) != 2 {
+		t.Fatalf("mixed-format folder without filters: %+v, want one offer per format", got)
+	}
 	r.Files = r.Files[1:]
 	r.Files[0].BitRate = 192
 	if got := groupOffers([]searchResponse{r}, "Band", "Band Album", searchFilter{minBitrate: 256}); len(got) != 0 {
@@ -912,5 +924,53 @@ func TestQualityTag(t *testing.T) {
 		if got := qualityTag(tc.format, tc.files); got != tc.want {
 			t.Errorf("qualityTag(%s, %+v) = %q, want %q", tc.format, tc.files, got, tc.want)
 		}
+	}
+}
+
+func TestOfflinePeerFailsAfterWaitAndCanBeAddedAgain(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	posts, offline := 0, true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			if posts++; offline {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+		}
+		f.serve(w, r)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	add := request("add", map[string]any{"file": payload, "category": "music"})
+	if _, err := p.downloader(context.Background(), add); err == nil {
+		t.Fatal("offline peer accepted")
+	}
+	list := func() downloadJob {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		if err != nil || len(answer.([]downloadJob)) != 1 {
+			t.Fatalf("list: %+v %v", answer, err)
+		}
+		return answer.([]downloadJob)[0]
+	}
+	if j := list(); j.State != "paused" || posts != 2 {
+		t.Fatalf("recent job did not wait for its peer: %+v posts=%d", j, posts)
+	}
+	for id, r := range p.store.state.Jobs {
+		r.Created = time.Now().Add(-peerWait).Unix() - 1
+		p.store.state.Jobs[id] = r
+	}
+	for range 2 {
+		if j := list(); j.State != "failed" || !strings.Contains(j.Detail, "offline") || posts != 3 {
+			t.Fatalf("offline job kept retrying: %+v posts=%d", j, posts)
+		}
+	}
+	offline = false
+	if _, err := p.downloader(context.Background(), add); err != nil {
+		t.Fatal(err)
+	}
+	if j := list(); j.State != "queued" {
+		t.Fatalf("added again: %+v", j)
 	}
 }

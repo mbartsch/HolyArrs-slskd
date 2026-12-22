@@ -1,7 +1,7 @@
 {
   "id": "slskd",
   "name": "Soulseek (slskd)",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "author": "mbartsch",
   "description": "Search for music albums on Soulseek and download them through your slskd server.",
   "long_description": "Adds a music source and downloader using an existing slskd 0.26.2 or newer server. Groups audio files by peer, album folder and format. HolyArrs imports completed albums using its normal music importer. Requires a shared completed-download folder. Does not verify album completeness or audio fingerprints.",
@@ -11,9 +11,10 @@
     "Set the slskd URL, API key and completed-download directory in plugin settings.",
     "Add a plugin source and downloader at plugin://slskd, both using the soulseek download type.",
     "In Settings → Sources, edit the Soulseek (slskd) source, expand Limits, set Timeout to 55 seconds, and save.",
-    "Enable album searches, leave source feed checks off, and select an album to download."
+    "Enable album searches, leave source feed checks off, and select an album to download.",
+    "For albums with several discs, choose the album edition in HolyArrs that matches the files: a 2-CD edition for files numbered 1-01, 2-01 or in CD1 and CD2 folders, a one-disc edition for files numbered 1 to 13. Otherwise HolyArrs can skip tracks when it imports."
   ],
-  "whats_new": "Adds search quality filters and multi-disc downloads. Reports aborted transfers and verifies completed files reached the album folder. Supports deleting completed downloads after import when slskd remote file management is enabled.",
+  "whats_new": "Adds multi-disc downloads and optional search quality filters. Albums with CD1/CD2 folders finish correctly, and tracks with characters such as ? or : in their names are no longer left out. Downloads from a peer that stays offline now fail after 10 minutes instead of retrying forever. Reports aborted transfers and verifies completed files reached the album folder. Supports deleting completed downloads after import when slskd remote file management is enabled.",
   "category": "Downloads",
   "developers": ["mbartsch"],
   "licence": "AGPL-3.0-only",
@@ -34,8 +35,8 @@
     {"key": "download_dir", "label": "Completed-download directory", "type": "text", "help": "Absolute Linux path configured as directories.downloads in slskd, for example /downloads."},
     {"key": "artist_aliases", "label": "Artist aliases", "type": "text", "help": "Other names peers use, tried when a search finds nothing. Format: Artist = Alias, Alias; Artist = Alias"},
     {"key": "keep_searches", "label": "Keep searches in slskd", "type": "toggle", "default": false, "help": "Leave plugin searches in slskd's search list to investigate results. Delete them in slskd yourself."},
-    {"key": "audio_format", "label": "Audio format", "type": "select", "default": "any", "options": ["any", "flac", "mp3"], "help": "Only return folders whose audio files all use the selected format."},
-    {"key": "min_bitrate", "label": "Minimum MP3 bitrate", "type": "number", "default": 256, "min": 1, "max": 1000, "help": "Lossy files below this reported bitrate are excluded; lossless files are unaffected."},
+    {"key": "audio_format", "label": "Audio format", "type": "select", "default": "any", "options": ["any", "flac", "mp3"], "help": "Only return folders whose audio files all use the selected format. With any, a folder that mixes formats gives one result per format."},
+    {"key": "min_bitrate", "label": "Minimum MP3 bitrate", "type": "number", "default": 0, "min": 0, "max": 1000, "help": "0 turns this off. Otherwise MP3 folders below this reported bitrate, or with an unknown one, are excluded, and so are folders that mix formats."},
     {"key": "max_releases", "label": "Maximum releases per search", "type": "number", "default": 100, "min": 1, "max": 100, "help": "Limit the number of releases returned from a search."}
   ]
 }

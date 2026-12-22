@@ -48,8 +48,8 @@ Set:
 | Completed-download directory | `/downloads` | The absolute `directories.downloads` path **inside slskd** |
 | File deletion | `remote_file_management: true` | Required in slskd to honor HolyArrs' Remove after import option |
 | Keep searches in slskd | off | Leave plugin searches in slskd to investigate them; delete them there yourself |
-| Audio format | any | Return only consistent FLAC or MP3 folders when selected |
-| Minimum MP3 bitrate | 256 kbps | Exclude MP3 folders with unknown or lower reported bitrate; FLAC is unaffected |
+| Audio format | any | Return only consistent FLAC or MP3 folders when selected; with `any`, a folder that mixes formats gives one result per format |
+| Minimum MP3 bitrate | 0 (off) | When set, exclude MP3 folders with an unknown or lower reported bitrate, and folders that mix formats; VBR files report their average, so 256 also excludes many V0 albums |
 | Maximum releases per search | 100 | Cap results at 1–100 |
 
 Add a **Source** using `plugin://slskd` and download type **soulseek**, with music
@@ -61,6 +61,25 @@ hand; this plugin cannot prove that a peer's album is complete.
 If `/downloads` inside slskd is `/mnt/slskd` inside HolyArrs, set a downloader path
 pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
 `/downloads/holyarrs/<batch UUID>/`; HolyArrs imports and names its files normally.
+
+## Test against real servers
+
+`e2e/` runs the plugin in HolyArrs 1.4.12 with two slskd 0.26.2 servers on a private
+Soulseek server, so it needs no Soulseek account. It searches for, downloads and imports
+a two-CD album made of test tones. It needs Docker and Python 3, and internet access for
+HolyArrs' album metadata.
+
+```sh
+./build.sh
+docker compose -f e2e/compose.yaml up -d --build
+python3 e2e/run.py build/amd64
+docker compose -f e2e/compose.yaml down
+```
+
+Run `run.py` again after each rebuild. Avoid `down -v`: it makes HolyArrs register as a
+new install with its metadata server, which refuses further installs for a while after
+several in a row. HolyArrs is at `http://127.0.0.1:16262` (`e2e` / `e2e-password-123`)
+and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
 
 ## Behavior and limits
 
@@ -113,6 +132,14 @@ pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
   The plugin cannot request a track by MusicBrainz ID or hold an import for a
   manual match. Check HolyArrs' import plan and keep the original files available
   for manual import if a track could not be matched.
+- An album whose peer is offline when it is added is tried again for 10 minutes, then
+  fails so HolyArrs can use another release. Adding the same release again retries it.
+- HolyArrs matches files to the album edition selected in its library, so the disc
+  numbering has to agree. Files numbered `1-01`, `2-01` or in `CD1` and `CD2` folders
+  need an edition with the same discs; files numbered `1` to `13` need a one-disc
+  edition. With the wrong one, the download is complete but HolyArrs can skip tracks,
+  such as all of disc 2. Select the matching edition on the album page and import the
+  download again. The plugin cannot rename a peer's files or choose the edition.
 - A job whose status cannot be read is reported as paused with the error and
   retried on the next poll. It does not block status updates for other albums.
 - Completed albums are remembered locally and no longer polled in slskd. Removing

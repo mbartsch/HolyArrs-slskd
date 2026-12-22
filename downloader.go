@@ -53,6 +53,9 @@ type downloadJob struct {
 	AddedAt                                   int64
 }
 
+// peerWait is how long an album waits for an offline peer before it fails.
+const peerWait = 10 * time.Minute
+
 func destination(id string) string { return "holyarrs/" + id }
 
 func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
@@ -258,8 +261,23 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		return summarize(p.downloadDir, id, r, b), nil
 	}
 	if !r.Sent && !r.Removing {
-		if err := p.ensureBatch(ctx, id, r); err != nil {
-			return downloadJob{}, err
+		if !r.Unreachable {
+			err := p.ensureBatch(ctx, id, r)
+			if err != nil && (!errors.Is(err, statusError(404)) || time.Since(time.Unix(r.Created, 0)) < peerWait) {
+				return downloadJob{}, err
+			}
+			if err != nil {
+				r = p.store.state.Jobs[id] // ensureBatch may have saved its batches
+				r.Unreachable = true
+				if err := p.store.saveJob(id, r); err != nil {
+					return downloadJob{}, err
+				}
+			}
+		}
+		if r.Unreachable {
+			job := summarize(p.downloadDir, id, r, batch{})
+			job.State, job.Detail = "failed", "Soulseek peer is offline or blocked by slskd; pick another release"
+			return job, nil
 		}
 	}
 	batches, err := p.readBatches(ctx, id, r)
@@ -280,7 +298,9 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 			return downloadJob{}, err
 		}
 		files := make(map[string]int64)
-		dir.collectFiles("", files)
+		for _, f := range dir.Files {
+			files[remoteName(f.FullName)] = f.Length
+		}
 		missing := 0
 		for _, f := range job.Files {
 			if files[f.Name] != f.Size {
@@ -308,21 +328,11 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 	return job, nil
 }
 
+// slskd answers ?recursive=true with every file in one flat list; FullName holds its path below the directory.
 type downloadDirectory struct {
-	Name  string
 	Files []struct {
-		Name   string
-		Length int64
-	}
-	Directories []downloadDirectory
-}
-
-func (d downloadDirectory) collectFiles(prefix string, files map[string]int64) {
-	for _, f := range d.Files {
-		files[path.Join(prefix, f.Name)] = f.Length
-	}
-	for _, sub := range d.Directories {
-		sub.collectFiles(path.Join(prefix, sub.Name), files)
+		FullName string
+		Length   int64
 	}
 }
 

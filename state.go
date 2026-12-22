@@ -36,6 +36,8 @@ type record struct {
 	Sent      bool          `json:"sent,omitempty"`
 	Completed bool          `json:"completed,omitempty"`
 	Batches   []batchRecord `json:"batches,omitempty"`
+	// Unreachable stops retrying an album whose peer stayed offline; a new add tries it again.
+	Unreachable bool `json:"unreachable,omitempty"`
 }
 
 type batchRecord struct {

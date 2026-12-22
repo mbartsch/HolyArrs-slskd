@@ -317,9 +317,6 @@ func TestGrabLostReplyRestartProgressAndRemoval(t *testing.T) {
 	if j.State != "downloading" || j.Progress != float64(200)/300 || j.Files[0].Name != "01.flac" || j.SavePath != "/downloads/holyarrs/"+id {
 		t.Fatalf("progress: %+v", j)
 	}
-	if _, err := p.downloader(context.Background(), request("remove", map[string]any{"id": id, "delete_files": true})); err == nil || len(f.deleted) != 0 {
-		t.Fatal("unsafe file deletion while incomplete")
-	}
 	f.mu.Lock()
 	b.Transfers[1].State = "Completed, Succeeded"
 	ended := time.Now()
@@ -1168,4 +1165,35 @@ func TestRetryWaitsForAnOfflinePeer(t *testing.T) {
 	p.store.state.Jobs[id] = r
 	offline = false
 	expect("peer came back", "queued")
+}
+
+func TestRemoveUnfinishedAlbumCancelsThenDeletesFiles(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	denied := true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if denied && r.Method == "DELETE" && strings.HasPrefix(r.URL.Path, "/api/v0/files/") {
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		f.serve(w, r)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := answer.(map[string]string)["id"]
+	remove := request("remove", map[string]any{"id": id, "delete_files": true})
+	if _, err := p.downloader(context.Background(), remove); err == nil || !strings.Contains(err.Error(), "unsupported") || len(f.deleted) != 2 || p.store.state.Jobs[id].Removed {
+		t.Fatalf("deletion denied: %v, deleted %v", err, f.deleted)
+	}
+	denied, f.deleted = false, nil
+	if _, err := p.downloader(context.Background(), remove); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.deleted) != 3 || f.deleted[2] != downloadDirectoryEndpoint(id) || !p.store.state.Jobs[id].Removed {
+		t.Fatalf("deleted %v", f.deleted)
+	}
 }

@@ -575,18 +575,10 @@ func summarize(root, id string, r record, b batch) downloadJob {
 }
 
 func (p *plugin) remove(ctx context.Context, id string, r record, deleteFiles bool) error {
-	if deleteFiles && !r.Completed {
-		return errors.New("file deletion is available only after the album finishes downloading")
-	}
-	if deleteFiles {
+	if r.Completed && deleteFiles {
 		if _, err := p.readBatches(ctx, id, r); err != nil {
 			return err
 		}
-		if _, err := p.slskd.call(ctx, "DELETE", downloadDirectoryEndpoint(id), nil, nil); err != nil && !errors.Is(err, statusError(404)) {
-			return err
-		}
-		r.Removed = true
-		return p.store.saveJob(id, r)
 	}
 	if !r.Completed {
 		r.Removing = true
@@ -607,6 +599,11 @@ func (p *plugin) remove(ctx context.Context, id string, r record, deleteFiles bo
 					return err
 				}
 			}
+		}
+	}
+	if deleteFiles { // after cancelling, so slskd adds no more files
+		if _, err := p.slskd.call(ctx, "DELETE", downloadDirectoryEndpoint(id), nil, nil); err != nil && !errors.Is(err, statusError(404)) {
+			return err
 		}
 	}
 	r.Removed, r.Removing = true, false

@@ -158,8 +158,9 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   them with **Keep files** only hides them in HolyArrs, preserving slskd history
   and downloaded files. Remove after import; completion alone does not hide an album.
 - Removing unfinished albums with **Keep files** cancels/removes only transfers
-  in the recorded batches. It preserves downloaded files. Removing a completed
-  album with file deletion removes its unique `holyarrs/<batch UUID>` directory;
+  in the recorded batches. It preserves downloaded files. Removing any album with
+  file deletion, the HolyArrs default, cancels its unfinished transfers and then
+  removes its unique `holyarrs/<batch UUID>` directory;
   enable `remote_file_management: true` in slskd first. Per-album pause/resume
   remain unsupported. A removal interrupted by a restart can be repeated to
   finish it.

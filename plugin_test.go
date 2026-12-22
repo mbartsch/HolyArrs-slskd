@@ -1276,3 +1276,71 @@ func TestDiscOf(t *testing.T) {
 		}
 	}
 }
+
+func TestSlowSlskdDoesNotBlockOtherWork(t *testing.T) {
+	const answer = 50 * time.Millisecond
+	release := make(chan struct{})
+	started := make(chan struct{}, 100)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		started <- struct{}{}
+		<-release
+		time.Sleep(answer)
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	id, _ := seedOffer(t, p)
+	const albums = 40
+	for range albums {
+		p.store.state.Jobs[uuid()] = record{Offer: p.store.state.Offers[id], Category: "music", Sent: true}
+	}
+	listed := make(chan []downloadJob)
+	go func() {
+		a, _ := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		listed <- a.([]downloadJob)
+	}()
+	<-started
+	// slskd is not answering: the first step of a grab must still work.
+	payload, _ := json.Marshal(map[string]string{"method": "GET", "path": "/get/" + id})
+	done := make(chan error, 1)
+	go func() { _, err := p.release(context.Background(), hookJob{Op: "fetch", Payload: payload}); done <- err }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Error(err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a grab waited for slskd's album status")
+	}
+	start := time.Now()
+	close(release)
+	if jobs := <-listed; len(jobs) != albums || time.Since(start) > albums*answer/2 {
+		t.Fatalf("%d albums in %s", len(jobs), time.Since(start))
+	}
+}
+
+func TestSameGrabTwiceAtOnceQueuesOneAlbum(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	var wg sync.WaitGroup
+	for range 4 {
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			if _, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"})); err != nil {
+				t.Error(err)
+			}
+		}()
+		go func() {
+			defer wg.Done()
+			p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		}()
+	}
+	wg.Wait()
+	if len(p.store.state.Jobs) != 1 || f.posts != 1 {
+		t.Fatalf("%d albums, %d batches", len(p.store.state.Jobs), f.posts)
+	}
+}

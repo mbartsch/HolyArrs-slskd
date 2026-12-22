@@ -119,8 +119,17 @@ func (s *store) save(next state) error {
 
 func (s *store) copy() state { return state{maps.Clone(s.state.Offers), maps.Clone(s.state.Jobs)} }
 
-// saveJob persists one download record; called with mu held.
+// current returns the saved state. Its maps are replaced on every save, never changed, so reading them is safe.
+func (s *store) current() state {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+// saveJob persists one download record; called with the job locked (see lockJob) and mu free.
 func (s *store) saveJob(id string, r record) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	next := s.copy()
 	next.Jobs[id] = r
 	return s.save(next)

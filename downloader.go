@@ -13,6 +13,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -165,8 +166,6 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 	if err := json.Unmarshal(j.Payload, &in); err != nil {
 		return nil, errors.New("invalid downloader request")
 	}
-	p.store.mu.Lock()
-	defer p.store.mu.Unlock()
 	switch j.Op {
 	case "add":
 		if in.Stopped {
@@ -176,58 +175,12 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		if len(in.File) > 1024 || json.Unmarshal(in.File, &d) != nil || !keyPattern.MatchString(d.OfferID) {
 			return nil, errors.New("invalid Soulseek release descriptor")
 		}
-		o, ok := p.store.state.Offers[d.OfferID]
-		o = onlyTracks(o, in.Tracks)
-		for id, r := range p.store.state.Jobs {
-			if !r.Removed && r.OfferID == d.OfferID && r.Category == in.Category && (!ok || slices.Equal(r.Offer.Files, o.Files)) {
-				if r.Removing {
-					return nil, errors.New("album removal is still pending; retry removal first")
-				}
-				if r.Sent && p.over(ctx, id, r) {
-					continue
-				}
-				if r.Unreachable { // asked again: wait for the peer once more
-					r.Queued, r.Unreachable = time.Now().Unix(), false
-					if err := p.store.saveJob(id, r); err != nil {
-						return nil, err
-					}
-				}
-				if err := p.ensureBatch(ctx, id, r); err != nil && !errors.Is(err, statusError(404)) {
-					return nil, err
-				}
-				return map[string]string{"id": id}, nil
-			}
-		}
-		if !ok {
-			return nil, errors.New("search result expired; search again")
-		}
-		id := uuid()
-		r := record{Offer: o, OfferID: d.OfferID, Category: in.Category, Created: time.Now().Unix()}
-		if err := p.store.saveJob(id, r); err != nil {
-			return nil, err
-		}
-		// An offline peer (404) is no error: the saved album waits for it, so HolyArrs has to follow it.
-		if err := p.ensureBatch(ctx, id, r); err != nil && !errors.Is(err, statusError(404)) {
-			return nil, err
-		}
-		return map[string]string{"id": id}, nil
+		return p.add(ctx, d, in.Category, in.Tracks)
 	case "list":
-		out := []downloadJob{}
-		for id, r := range p.store.state.Jobs {
-			if r.Removed || r.Category != in.Category {
-				continue
-			}
-			job, err := p.job(ctx, id, r)
-			if err != nil {
-				// Keep the job visible without triggering replacement while its status is unavailable.
-				job = summarize(p.downloadDir, id, r, batch{})
-				job.State, job.Detail = "paused", "error: could not read slskd job status: "+err.Error()
-			}
-			out = append(out, job)
-		}
-		return out, nil
+		return p.list(ctx, in.Category), nil
 	case "get", "remove", "pause", "resume":
-		r, ok := p.store.state.Jobs[in.ID]
+		defer p.lockJob(in.ID)()
+		r, ok := p.store.current().Jobs[in.ID]
 		if !ok || r.Removed || !uuidPattern.MatchString(in.ID) {
 			return nil, errors.New("download not found")
 		}
@@ -241,6 +194,99 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 	default:
 		return nil, errors.New("unsupported downloader operation")
 	}
+}
+
+// lockJob keeps other operations off one download while slskd is asked about it, and returns the unlock.
+// Read the record after locking. The rest of the plugin stays free while slskd is slow.
+func (p *plugin) lockJob(id string) func() {
+	l, _ := p.jobLocks.LoadOrStore(id, new(sync.Mutex))
+	l.(*sync.Mutex).Lock()
+	return l.(*sync.Mutex).Unlock
+}
+
+func (p *plugin) add(ctx context.Context, d descriptor, category string, tracks []wantedTrack) (any, error) {
+	p.adding.Lock()
+	defer p.adding.Unlock()
+	saved := p.store.current()
+	o, ok := saved.Offers[d.OfferID]
+	o = onlyTracks(o, tracks)
+	for id, r := range saved.Jobs {
+		if r.Removed || r.OfferID != d.OfferID || r.Category != category || ok && !slices.Equal(r.Offer.Files, o.Files) {
+			continue
+		}
+		if found, err := p.addAgain(ctx, id); found || err != nil {
+			return map[string]string{"id": id}, err
+		}
+	}
+	if !ok {
+		return nil, errors.New("search result expired; search again")
+	}
+	id := uuid()
+	defer p.lockJob(id)()
+	r := record{Offer: o, OfferID: d.OfferID, Category: category, Created: time.Now().Unix()}
+	if err := p.store.saveJob(id, r); err != nil {
+		return nil, err
+	}
+	// An offline peer (404) is no error: the saved album waits for it, so HolyArrs has to follow it.
+	if err := p.ensureBatch(ctx, id, r); err != nil && !errors.Is(err, statusError(404)) {
+		return nil, err
+	}
+	return map[string]string{"id": id}, nil
+}
+
+// addAgain continues an album that is grabbed again. It reports false if that needs a new download.
+func (p *plugin) addAgain(ctx context.Context, id string) (bool, error) {
+	defer p.lockJob(id)()
+	r := p.store.current().Jobs[id]
+	if r.Removing {
+		return false, errors.New("album removal is still pending; retry removal first")
+	}
+	if r.Removed || r.Sent && p.over(ctx, id, r) {
+		return false, nil
+	}
+	if r.Unreachable { // asked again: wait for the peer once more
+		r.Queued, r.Unreachable = time.Now().Unix(), false
+		if err := p.store.saveJob(id, r); err != nil {
+			return false, err
+		}
+	}
+	if err := p.ensureBatch(ctx, id, r); err != nil && !errors.Is(err, statusError(404)) {
+		return false, err
+	}
+	return true, nil
+}
+
+// list asks slskd about several albums at once: one after another, a slow slskd runs out the hook's time.
+func (p *plugin) list(ctx context.Context, category string) []downloadJob {
+	var wg sync.WaitGroup
+	var mu sync.Mutex
+	out, slots := []downloadJob{}, make(chan struct{}, 8)
+	for id, r := range p.store.current().Jobs {
+		if r.Removed || r.Category != category {
+			continue
+		}
+		wg.Add(1)
+		slots <- struct{}{}
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			defer p.lockJob(id)()
+			r := p.store.current().Jobs[id]
+			if r.Removed {
+				return
+			}
+			job, err := p.job(ctx, id, r)
+			if err != nil {
+				// Keep the job visible without triggering replacement while its status is unavailable.
+				job = summarize(p.downloadDir, id, r, batch{})
+				job.State, job.Detail = "paused", "error: could not read slskd job status: "+err.Error()
+			}
+			mu.Lock()
+			out = append(out, job)
+			mu.Unlock()
+		}()
+	}
+	wg.Wait()
+	return out
 }
 
 func (p *plugin) readBatch(ctx context.Context, id string, r record) (batch, error) {
@@ -361,7 +407,7 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 				return downloadJob{}, err
 			}
 			if err != nil {
-				r = p.store.state.Jobs[id] // ensureBatch may have saved its batches
+				r = p.store.current().Jobs[id] // ensureBatch may have saved its batches
 				r.Unreachable = true
 				if err := p.store.saveJob(id, r); err != nil {
 					return downloadJob{}, err

@@ -77,7 +77,7 @@ def album():
     want = {"id": ARTIST, "library_folder_id": 1, "albums": "none", "new_albums": "none"}
     added = call("POST", "/api/v1/artists", want, ok=(409,))
     if "title_id" in added:  # left by an earlier run
-        call("DELETE", f"/api/v1/titles/{added['title_id']}", {"delete_files": True, "apply": True})
+        call("POST", f"/api/v1/titles/{added['title_id']}/delete", {"delete_files": True, "apply": True})
         added = call("POST", "/api/v1/artists", want)
     title = added["title"]["id"]
     found = wait("the album list", lambda: [a for a in call("GET", f"/api/v1/titles/{title}/albums")["albums"] if a["name"] == ALBUM], 90)

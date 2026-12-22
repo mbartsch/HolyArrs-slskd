@@ -252,7 +252,7 @@ func TestListContinuesAfterJobError(t *testing.T) {
 	defer srv.Close()
 	p := testPlugin(t, srv)
 	p.store.state.Jobs[goodID] = record{Offer: o, Category: "music", Sent: true}
-	p.store.state.Jobs[badID] = record{Offer: o, Category: "music"}
+	p.store.state.Jobs[badID] = record{Offer: o, Category: "music", Created: time.Now().Unix()}
 	for range 2 {
 		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
 		if err != nil {
@@ -924,5 +924,53 @@ func TestQualityTag(t *testing.T) {
 		if got := qualityTag(tc.format, tc.files); got != tc.want {
 			t.Errorf("qualityTag(%s, %+v) = %q, want %q", tc.format, tc.files, got, tc.want)
 		}
+	}
+}
+
+func TestOfflinePeerFailsAfterWaitAndCanBeAddedAgain(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	posts, offline := 0, true
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" {
+			if posts++; offline {
+				w.WriteHeader(http.StatusNotFound)
+				return
+			}
+		}
+		f.serve(w, r)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	add := request("add", map[string]any{"file": payload, "category": "music"})
+	if _, err := p.downloader(context.Background(), add); err == nil {
+		t.Fatal("offline peer accepted")
+	}
+	list := func() downloadJob {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("list", map[string]string{"category": "music"}))
+		if err != nil || len(answer.([]downloadJob)) != 1 {
+			t.Fatalf("list: %+v %v", answer, err)
+		}
+		return answer.([]downloadJob)[0]
+	}
+	if j := list(); j.State != "paused" || posts != 2 {
+		t.Fatalf("recent job did not wait for its peer: %+v posts=%d", j, posts)
+	}
+	for id, r := range p.store.state.Jobs {
+		r.Created = time.Now().Add(-peerWait).Unix() - 1
+		p.store.state.Jobs[id] = r
+	}
+	for range 2 {
+		if j := list(); j.State != "failed" || !strings.Contains(j.Detail, "offline") || posts != 3 {
+			t.Fatalf("offline job kept retrying: %+v posts=%d", j, posts)
+		}
+	}
+	offline = false
+	if _, err := p.downloader(context.Background(), add); err != nil {
+		t.Fatal(err)
+	}
+	if j := list(); j.State != "queued" {
+		t.Fatalf("added again: %+v", j)
 	}
 }

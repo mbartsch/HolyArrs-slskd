@@ -132,6 +132,8 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   The plugin cannot request a track by MusicBrainz ID or hold an import for a
   manual match. Check HolyArrs' import plan and keep the original files available
   for manual import if a track could not be matched.
+- An album whose peer is offline when it is added is tried again for 10 minutes, then
+  fails so HolyArrs can use another release. Adding the same release again retries it.
 - A job whose status cannot be read is reported as paused with the error and
   retried on the next poll. It does not block status updates for other albums.
 - Completed albums are remembered locally and no longer polled in slskd. Removing

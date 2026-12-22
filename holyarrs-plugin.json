@@ -12,9 +12,9 @@
     "Add a plugin source and downloader at plugin://slskd, both using the soulseek download type.",
     "In Settings → Sources, edit the Soulseek (slskd) source, expand Limits, set Timeout to 55 seconds, and save.",
     "Enable album searches, leave source feed checks off, and select an album to download.",
-    "For albums with several discs, choose the album edition in HolyArrs that matches the files: a 2-CD edition for files numbered 1-01, 2-01 or in CD1 and CD2 folders, a one-disc edition for files numbered 1 to 13. Otherwise HolyArrs can skip tracks when it imports."
+    "Match the HolyArrs album edition to the files: 2-CD for 1-01, 2-01 or CD1, CD2; one disc for 1 to 13. Otherwise tracks can be skipped at import."
   ],
-  "whats_new": "Adds multi-disc downloads and optional search quality filters. Albums with CD1/CD2 folders finish correctly, and tracks with characters such as ? or : in their names are no longer left out. Downloads from a peer that stays offline now fail after 10 minutes instead of retrying forever. Reports aborted transfers and verifies completed files reached the album folder. Supports deleting completed downloads after import when slskd remote file management is enabled.",
+  "whats_new": "Adds multi-disc downloads and optional quality filters. Fixes CD1/CD2 albums ending as failed and tracks with ? or : in their names being left out. Reports aborted transfers and offline peers as failed. Can delete downloads after import when slskd remote file management is on.",
   "category": "Downloads",
   "developers": ["mbartsch"],
   "licence": "AGPL-3.0-only",

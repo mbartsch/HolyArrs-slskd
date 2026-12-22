@@ -143,6 +143,8 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   The plugin cannot request a track by MusicBrainz ID or hold an import for a
   manual match. Check HolyArrs' import plan and keep the original files available
   for manual import if a track could not be matched.
+- Downloads show the time left at the current speed. A failed album shows how many files
+  failed and slskd's error for the first one.
 - Grabbing a release again returns its existing download while that is in progress or its
   files are still in the album folder. If it failed or its files are gone, a new download starts.
 - An album whose peer is offline when it is added shows as paused and is tried again

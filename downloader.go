@@ -30,6 +30,7 @@ type transfer struct {
 	BytesTransferred int64      `json:"bytesTransferred"`
 	AverageSpeed     float64    `json:"averageSpeed"`
 	State            string     `json:"state"`
+	Exception        string     `json:"exception"`
 	NextAttemptAt    *time.Time `json:"nextAttemptAt"`
 	EndedAt          *time.Time `json:"endedAt"`
 }
@@ -50,7 +51,7 @@ type downloadJob struct {
 	ID, Name, Category, SavePath, ContentPath string
 	Size                                      int64
 	Progress                                  float64
-	Speed                                     int64
+	Speed, ETA                                int64 // bytes per second, and seconds left or 0 if unknown
 	State, Detail                             string
 	Files                                     []file
 	AddedAt                                   int64
@@ -618,7 +619,7 @@ func summarize(root, id string, r record, b batch) downloadJob {
 		byName[t.Filename] = t
 	}
 	var bytes int64
-	done, failed, active, missing := 0, 0, 0, 0
+	done, failed, active, missing, reason := 0, 0, 0, 0, ""
 	for i, f := range r.Offer.Files {
 		t, ok := byName[f.Filename]
 		j.Size += f.Size
@@ -627,7 +628,9 @@ func summarize(root, id string, r record, b batch) downloadJob {
 			transferred = f.Size
 			done++
 		} else if gaveUp(t) {
-			failed++
+			if failed++; reason == "" {
+				reason = failureReason(t)
+			}
 		} else if t.NextAttemptAt == nil && strings.Contains(t.State, "InProgress") {
 			active++
 		}
@@ -647,6 +650,9 @@ func summarize(root, id string, r record, b batch) downloadJob {
 	if j.Size > 0 {
 		j.Progress = float64(bytes) / float64(j.Size)
 	}
+	if j.Speed > 0 {
+		j.ETA = (j.Size - bytes + j.Speed - 1) / j.Speed
+	}
 	switch {
 	case r.Removing:
 		j.State = "failed"
@@ -659,7 +665,7 @@ func summarize(root, id string, r record, b batch) downloadJob {
 		j.Detail = fmt.Sprintf("slskd did not queue %d of %d files; album is incomplete", missing, len(r.Offer.Files))
 	case failed > 0:
 		j.State = "failed"
-		j.Detail = fmt.Sprintf("%d album files failed; pick another release", failed)
+		j.Detail = fmt.Sprintf("%d of %d album files failed (%s); pick another release", failed, len(r.Offer.Files), reason)
 	case active > 0:
 		j.State = "downloading"
 		j.Detail = "downloading from Soulseek peer"
@@ -667,6 +673,18 @@ func summarize(root, id string, r record, b batch) downloadJob {
 		j.Detail = "waiting for Soulseek peer or slskd retry"
 	}
 	return j
+}
+
+// failureReason is slskd's error for a failed transfer, or else its final state ("Rejected").
+func failureReason(t transfer) string {
+	s := strings.Join(strings.Fields(t.Exception), " ")
+	if s == "" {
+		s = strings.TrimPrefix(t.State, "Completed, ")
+	}
+	if r := []rune(s); len(r) > 150 {
+		s = string(r[:150]) + "…"
+	}
+	return s
 }
 
 func (p *plugin) remove(ctx context.Context, id string, r record, deleteFiles bool) error {

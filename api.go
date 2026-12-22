@@ -11,13 +11,18 @@ import (
 	"net"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
 type api struct {
 	base, header, credential string
 	client                   *http.Client
+	skew                     *atomic.Int64 // how far the server's clock is ahead, from its last answer
 }
+
+// now is the current time on the server's clock, to compare with times it reports.
+func (a api) now() time.Time { return time.Now().Add(time.Duration(a.skew.Load())) }
 
 type statusError int
 
@@ -73,6 +78,9 @@ func (a api) call(ctx context.Context, method, path string, input, output any) (
 		return 0, fmt.Errorf("API request failed; check connection and host approval")
 	}
 	defer resp.Body.Close()
+	if date, err := http.ParseTime(resp.Header.Get("Date")); err == nil {
+		a.skew.Store(int64(time.Until(date)))
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if a.header == "X-API-Key" && method == "POST" && path == "/api/v0/transfers/downloads/batches" && resp.StatusCode == http.StatusNotFound {
 			return resp.StatusCode, fmt.Errorf("%w: Soulseek peer is offline or blocked by slskd; batch was not created", statusError(resp.StatusCode))

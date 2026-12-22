@@ -157,7 +157,7 @@ func testPlugin(t *testing.T, srv *httptest.Server) *plugin {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &plugin{slskd: api{srv.URL, "X-API-Key", "secret", srv.Client()}, store: s, downloadDir: "/downloads"}
+	return &plugin{slskd: api{srv.URL, "X-API-Key", "secret", srv.Client(), new(atomic.Int64)}, store: s, downloadDir: "/downloads"}
 }
 
 type fakeSlskd struct {
@@ -541,7 +541,7 @@ func TestCredentialsNeverFollowRedirectsOrAppearInErrors(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, other.URL+"/?key=secret", 302) }))
 	defer srv.Close()
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	a := api{srv.URL, "X-API-Key", "secret", client}
+	a := api{srv.URL, "X-API-Key", "secret", client, new(atomic.Int64)}
 	_, err := a.call(context.Background(), "GET", "/", nil, nil)
 	if !errors.Is(err, statusError(302)) || received || strings.Contains(err.Error(), "secret") {
 		t.Fatalf("credential exposure: %v, followed %v", err, received)
@@ -1425,5 +1425,36 @@ func TestHealthNeedsSoulseekLogin(t *testing.T) {
 	body = `{"server":{"state":"Connected, LoggedIn","isLoggedIn":true}}`
 	if _, err := p.downloader(context.Background(), request("health", nil)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestWaitsUseSlskdsClock(t *testing.T) {
+	for _, skew := range []time.Duration{-time.Hour, time.Hour} {
+		f := &fakeSlskd{batches: map[string]batch{}}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Date", time.Now().Add(skew).UTC().Format(http.TimeFormat))
+			f.serve(w, r)
+		}))
+		p := testPlugin(t, srv)
+		_, payload := seedOffer(t, p)
+		answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		b := f.batches[answer.(map[string]string)["id"]]
+		for _, c := range []struct {
+			ago   time.Duration
+			state string
+		}{{5 * time.Second, "queued"}, {2 * time.Minute, "failed"}} {
+			ended := time.Now().Add(skew - c.ago)
+			for i := range b.Transfers {
+				b.Transfers[i].State, b.Transfers[i].EndedAt = "Completed, Succeeded", &ended
+			}
+			got, err := p.downloader(context.Background(), request("get", map[string]string{"id": b.ID}))
+			if err != nil || got.(downloadJob).State != c.state {
+				t.Errorf("clock off by %s, ended %s ago: %+v %v", skew, c.ago, got, err)
+			}
+		}
+		srv.Close()
 	}
 }

@@ -942,8 +942,9 @@ func TestOfflinePeerFailsAfterWaitAndCanBeAddedAgain(t *testing.T) {
 	p := testPlugin(t, srv)
 	_, payload := seedOffer(t, p)
 	add := request("add", map[string]any{"file": payload, "category": "music"})
-	if _, err := p.downloader(context.Background(), add); err == nil {
-		t.Fatal("offline peer accepted")
+	answer, err := p.downloader(context.Background(), add)
+	if err != nil || len(p.store.state.Jobs) != 1 || p.store.state.Jobs[answer.(map[string]string)["id"]].Sent {
+		t.Fatalf("album waiting for its peer was not returned: %+v %v", answer, err)
 	}
 	list := func() downloadJob {
 		t.Helper()
@@ -965,11 +966,14 @@ func TestOfflinePeerFailsAfterWaitAndCanBeAddedAgain(t *testing.T) {
 			t.Fatalf("offline job kept retrying: %+v posts=%d", j, posts)
 		}
 	}
-	offline = false
 	if _, err := p.downloader(context.Background(), add); err != nil {
 		t.Fatal(err)
 	}
-	if j := list(); j.State != "queued" {
+	if j := list(); j.State != "paused" {
+		t.Fatalf("album added again did not wait for its peer: %+v", j)
+	}
+	offline = false
+	if j := list(); j.State != "queued" || len(p.store.state.Jobs) != 1 {
 		t.Fatalf("added again: %+v", j)
 	}
 }

@@ -143,8 +143,8 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   The plugin cannot request a track by MusicBrainz ID or hold an import for a
   manual match. Check HolyArrs' import plan and keep the original files available
   for manual import if a track could not be matched.
-- An album whose peer is offline when it is added is tried again for 10 minutes, then
-  fails so HolyArrs can use another release. Adding the same release again retries it.
+- An album whose peer is offline when it is added shows as paused and is tried again
+  for 10 minutes, then fails so HolyArrs can use another release. Adding the same release again retries it.
   Trying failed files again waits for an offline peer in the same way.
 - HolyArrs matches files to the album edition selected in its library, so the disc
   numbering has to agree. Files numbered `1-01`, `2-01` or in `CD1` and `CD2` folders

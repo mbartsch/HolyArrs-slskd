@@ -161,7 +161,13 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 				if r.Removing {
 					return nil, errors.New("album removal is still pending; retry removal first")
 				}
-				if err := p.ensureBatch(ctx, id, r); err != nil {
+				if r.Unreachable { // asked again: wait for the peer once more
+					r.Queued, r.Unreachable = time.Now().Unix(), false
+					if err := p.store.saveJob(id, r); err != nil {
+						return nil, err
+					}
+				}
+				if err := p.ensureBatch(ctx, id, r); err != nil && !errors.Is(err, statusError(404)) {
 					return nil, err
 				}
 				return map[string]string{"id": id}, nil
@@ -175,7 +181,8 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		if err := p.store.saveJob(id, r); err != nil {
 			return nil, err
 		}
-		if err := p.ensureBatch(ctx, id, r); err != nil {
+		// An offline peer (404) is no error: the saved album waits for it, so HolyArrs has to follow it.
+		if err := p.ensureBatch(ctx, id, r); err != nil && !errors.Is(err, statusError(404)) {
 			return nil, err
 		}
 		return map[string]string{"id": id}, nil

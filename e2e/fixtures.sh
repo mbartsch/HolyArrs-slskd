@@ -1,7 +1,7 @@
 #!/bin/sh
 # Test tones with real track names and lengths, so HolyArrs can match and import them.
 set -eu
-mkdir -p /data/downloads /data/incomplete /data/music /peer/downloads /peer/incomplete /share
+mkdir -p /data/app /data/downloads /data/incomplete /data/music /peer/downloads /peer/incomplete /share
 chown -R 1000:1000 /data /peer
 [ -e /share/.done ] && exit 0
 tone() { # seconds, output, codec options

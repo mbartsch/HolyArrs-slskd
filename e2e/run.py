@@ -51,12 +51,24 @@ def setup(build):
     wait("slskd", lambda: up(SLSKD + "/health"), 90)
     call("POST", "/api/v1/auth/setup", who, ok=(409,))
     csrf = call("POST", "/api/v1/auth/login", who)["csrf"]
+    # Forget earlier runs: the plugin answers a repeated grab with its old download, and nothing new is downloaded.
+    call("POST", "/api/v1/plugins/slskd/stop", ok=(404, 409))
+    docker("exec", "-T", "-u", "0", "slskd", "sh", "-c", "rm -rf /data/downloads/* /data/incomplete/*")
+    for t in transfers():
+        call("DELETE", f"/api/v0/transfers/downloads/e2e-peer/{t['id']}?remove=true", base=SLSKD, ok=(404,))
+    if left := transfers():
+        sys.exit(f"slskd still lists {len(left)} downloads of an earlier run")
     with tempfile.TemporaryDirectory() as stage:  # docker cp needs the parent folders to exist
         dev = f"{stage}/plugins/_dev/slskd"
         os.makedirs(dev)
         for f in (f"{build}/plugin", f"{build}/holyarrs-plugin.json", f"{HERE}/../icon.svg"):
             shutil.copy(f, dev)
         docker("cp", "-a", f"{stage}/plugins", "holyarrs:/config/")
+        data = "holyarrs:/config/plugins/slskd/data/state.json"
+        if subprocess.run(["docker", "compose", "cp", data, f"{stage}/old"], cwd=HERE, capture_output=True).returncode == 0:
+            with open(f"{stage}/state.json", "w") as f:
+                f.write('{"offers":{},"jobs":{}}')
+            docker("cp", "-a", f"{stage}/state.json", data)
     call("PUT", "/api/v1/plugins/dev-mode", {"on": True})
     call("POST", "/api/v1/plugins/slskd/dev-install", {})
     call("PUT", "/api/v1/plugins/slskd/owner-hosts", {"hosts": ["slskd:5030"]})
@@ -88,9 +100,31 @@ def album():
     return title, found[0]["id"]
 
 
+def transfers():
+    found = call("GET", "/api/v0/transfers/downloads/e2e-peer", base=SLSKD, ok=(404,))
+    return [f for d in (found if isinstance(found, dict) else {}).get("directories", []) for f in d["files"]]
+
+
+def queue_outside_batch():
+    """Download all but one file of disc 2 in slskd itself, as another app would."""
+    peer = call("GET", "/api/v0/users/e2e-peer/browse", base=SLSKD)
+    disc = next(d for d in peer["directories"] if d["name"].endswith("CD2"))
+    files = [{"filename": disc["name"] + "\\" + f["filename"].split("\\")[-1], "size": f["size"]} for f in disc["files"]]
+    call("POST", "/api/v0/transfers/downloads/e2e-peer", files[1:], base=SLSKD)
+
+
+def restart_slskd():
+    def halfway():
+        states = [f["state"] for f in transfers()]
+        return any("InProgress" in s for s in states) and any("Succeeded" in s for s in states)
+    wait("a half-finished download", halfway, 60)
+    docker("restart", "slskd")
+
+
 def main():
-    if len(sys.argv) != 2:
-        sys.exit("usage: run.py <folder with plugin and holyarrs-plugin.json>")
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["restart"], ["loose"]):
+        sys.exit("usage: run.py <folder with plugin and holyarrs-plugin.json> [restart|loose]")
+    mode = sys.argv[2] if len(sys.argv) == 3 else ""
     setup(sys.argv[1])
     title, album_id = album()
     checks = []
@@ -109,7 +143,11 @@ def main():
     count = [r["text"] for r in disc["reasons"] if r["code"] == "match.track_count" and r["effect"] == "fail"]
     check("two-disc album offered whole", not count, count or disc["name"])
 
+    if mode == "loose":
+        queue_outside_batch()
     call("POST", f"/api/v1/releases/{disc['id']}/choose", {"force": True})
+    if mode == "restart":
+        restart_slskd()
 
     def outcome():
         d = next((d for d in call("GET", "/api/v1/downloads")["downloads"] if d["ReleaseID"] == disc["id"]), {})
@@ -117,8 +155,14 @@ def main():
         failed = d.get("State") == "failed"
         return (have, d) if have == 13 or failed else None
 
-    have, d = wait("the import", outcome, 150)
+    have, d = wait("the import", outcome, 300)
     check("album downloaded and imported", have == 13, f"{have} of 13 tracks; download {d.get('State')}: {d.get('StateReason')}")
+    ours = [f for f in transfers() if f.get("batchId") and "Succeeded" in f["state"]]
+    names = {f["filename"] for f in ours}
+    check("every file downloaded by the plugin in this run", len(names) == 13, f"{len(names)} of 13 files")
+    if mode:  # one batch per disc, and one more for the files slskd downloaded outside them
+        batches = {f["batchId"] for f in ours}
+        check("lost files retried in the album folder", len(batches) > 2, f"{len(batches)} batches")
     sys.exit(0 if all(checks) else 1)
 
 

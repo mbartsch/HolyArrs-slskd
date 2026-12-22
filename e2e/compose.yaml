@@ -13,9 +13,11 @@ services:
       soulfind: {condition: service_started}
       fixtures: {condition: service_completed_successfully}
     tmpfs: ["/app:uid=1000,gid=1000"]
-    environment: &slskd
+    environment: # slow enough to interrupt a download
       SLSKD_SLSK_USERNAME: e2e-peer
       SLSKD_SLSK_PASSWORD: e2e-password
+      SLSKD_UPLOAD_SLOTS: "1"
+      SLSKD_UPLOAD_SPEED_LIMIT: "3000"
     volumes:
       - ./slskd.yml:/app/slskd.yml:ro
       - share:/share:ro
@@ -24,10 +26,11 @@ services:
     image: slskd/slskd:0.26.2
     user: "1000:1000"
     depends_on: *ready
-    tmpfs: ["/app:uid=1000,gid=1000"]
-    environment:
-      <<: *slskd
+    environment: # its database outlives a restart
+      SLSKD_APP_DIR: /data/app
+      SLSKD_CONFIG: /app/slskd.yml
       SLSKD_SLSK_USERNAME: e2e-main
+      SLSKD_SLSK_PASSWORD: e2e-password
     ports: ["127.0.0.1:15030:5030"]
     volumes:
       - ./slskd.yml:/app/slskd.yml:ro

@@ -73,6 +73,8 @@ HolyArrs' album metadata.
 ./build.sh
 docker compose -f e2e/compose.yaml up -d --build
 python3 e2e/run.py build/amd64
+python3 e2e/run.py build/amd64 restart  # slskd restarts during the download
+python3 e2e/run.py build/amd64 loose    # slskd already downloads some of the files
 docker compose -f e2e/compose.yaml down
 ```
 

@@ -38,6 +38,10 @@ type record struct {
 	Batches   []batchRecord `json:"batches,omitempty"`
 	// Unreachable stops retrying an album whose peer stayed offline; a new add tries it again.
 	Unreachable bool `json:"unreachable,omitempty"`
+	// Retries counts how often the plugin queued the album's failed files again.
+	Retries int `json:"retries,omitempty"`
+	// Queued is when the last retry started; the wait for an offline peer counts from it.
+	Queued int64 `json:"queued,omitempty"`
 }
 
 type batchRecord struct {

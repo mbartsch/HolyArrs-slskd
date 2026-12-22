@@ -50,7 +50,7 @@ Set:
 | Keep searches in slskd | off | Leave plugin searches in slskd to investigate them; delete them there yourself |
 | Audio format | any | Return only consistent FLAC or MP3 folders when selected; with `any`, a folder that mixes formats gives one result per format |
 | Minimum MP3 bitrate | 0 (off) | When set, exclude MP3 folders with an unknown or lower reported bitrate, and folders that mix formats; VBR files report their average, so 256 also excludes many V0 albums |
-| Maximum releases per search | 100 | Cap results at 1–100 |
+| Maximum releases per search | 100 | Cap results at 1–100, keeping FLAC first, then peers with a free upload slot or a short queue |
 
 Add a **Source** using `plugin://slskd` and download type **soulseek**, with music
 category **3000**. Enable album searches and disable feed checks. Add a

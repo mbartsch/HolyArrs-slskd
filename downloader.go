@@ -136,6 +136,9 @@ func isTrack(f remoteFile, t wantedTrack) bool {
 const (
 	maxRetries = 2
 	retryWait  = time.Minute
+	// outsideWait is how long after the failure a copy downloading outside the batch may take.
+	// HolyArrs never times out a queued album itself.
+	outsideWait = 24 * time.Hour
 )
 
 func destination(id string) string { return "holyarrs/" + id }
@@ -492,7 +495,8 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 		last[t.Filename] = t
 	}
 	failed := map[string]bool{}
-	active, recent := false, false
+	active, recent, giveUp := false, false, job
+	var ended time.Time // of the last failure
 	for _, f := range r.Offer.Files {
 		t, ok := last[f.Filename]
 		switch {
@@ -504,6 +508,9 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 		default:
 			failed[f.Filename] = true
 			recent = recent || t.EndedAt != nil && time.Since(*t.EndedAt) < retryWait
+			if t.EndedAt != nil && t.EndedAt.After(ended) {
+				ended = *t.EndedAt
+			}
 		}
 	}
 	job.State, job.Detail = "queued", fmt.Sprintf("%d album files failed; the plugin will try them again", len(failed))
@@ -524,6 +531,10 @@ func (p *plugin) retryFailed(ctx context.Context, id string, r record, b batch, 
 	for _, d := range user.Directories {
 		for _, t := range d.Files {
 			if failed[t.Filename] && !strings.Contains(t.State, "Completed") {
+				if !ended.IsZero() && time.Since(ended) > outsideWait {
+					giveUp.Detail = "another slskd download of the same files did not end in 24 hours; pick another release"
+					return giveUp, nil
+				}
 				job.Detail = "waiting for another slskd download of the same files to end"
 				return job, nil
 			}

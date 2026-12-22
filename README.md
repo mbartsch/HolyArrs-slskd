@@ -132,7 +132,7 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   files still fail, so does the album. Files cancelled in slskd are not tried again.
 - Do not use **Retry** in slskd for these albums. It starts a download outside the batch,
   so the file lands in slskd's default folder. slskd does the same when it restarts during
-  a download. The plugin waits for such copies to end and downloads the files again into
+  a download. The plugin waits up to 24 hours for such copies to end and downloads the files again into
   the album folder; the extra copies stay in slskd's default folder.
 - A complete transfer can still lead to a partial import. HolyArrs matches files
   to MusicBrainz tracks during import and decides when to search again for

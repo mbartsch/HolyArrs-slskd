@@ -33,6 +33,8 @@ type plugin struct {
 	// creating is held while slskd creates a search: it answers 429 to a search
 	// created while another is being created, so retries in parallel lost all but one.
 	creating sync.Mutex
+	adding   sync.Mutex // one add at a time, so a repeated one finds the first one's album
+	jobLocks sync.Map   // download ID -> *sync.Mutex
 }
 
 func main() {

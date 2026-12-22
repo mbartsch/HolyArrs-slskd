@@ -1458,3 +1458,25 @@ func TestWaitsUseSlskdsClock(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestStatusShowsTimeLeftAndFailureReason(t *testing.T) {
+	r := record{Offer: offer{Files: []remoteFile{{"A/1.flac", 1000}, {"A/2.flac", 1000}}}}
+	for _, c := range []struct {
+		transfers []transfer
+		state     string
+		eta       int64
+		detail    string
+	}{
+		{[]transfer{{Filename: "A/1.flac", State: "Completed, Succeeded"}, {Filename: "A/2.flac", State: "InProgress", BytesTransferred: 399, AverageSpeed: 100}}, "downloading", 7, "downloading"},
+		{[]transfer{{Filename: "A/1.flac", State: "Queued, Remotely"}, {Filename: "A/2.flac", State: "Queued, Remotely"}}, "queued", 0, "waiting"},
+		{[]transfer{{Filename: "A/1.flac", State: "Completed, Succeeded"}, {Filename: "A/2.flac", State: "Completed, Rejected", Exception: "Transfer rejected:\n File not shared."}}, "failed", 0, "1 of 2 album files failed (Transfer rejected: File not shared.)"},
+		{[]transfer{{Filename: "A/1.flac", State: "Completed, TimedOut"}, {Filename: "A/2.flac", State: "Completed, TimedOut"}}, "failed", 0, "2 of 2 album files failed (TimedOut)"},
+	} {
+		if j := summarize("/d", "id", r, batch{Transfers: c.transfers}); j.State != c.state || j.ETA != c.eta || !strings.Contains(j.Detail, c.detail) {
+			t.Errorf("want %+v, got %+v", c, j)
+		}
+	}
+	if s := failureReason(transfer{Exception: strings.Repeat("é", 400)}); len([]rune(s)) != 151 {
+		t.Errorf("long reason has %d characters", len([]rune(s)))
+	}
+}

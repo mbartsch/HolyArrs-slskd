@@ -100,8 +100,30 @@ func onlyTracks(o offer, tracks []wantedTrack) offer {
 	return o
 }
 
-// isTrack reports whether the file name ends in the track's title, with its number before it.
+var discTrack = regexp.MustCompile(`^([0-9]{1,2})[-.]([0-9]{2})([^0-9]|$)`)
+
+// discOf gives the disc in the file's path ("CD2/01 - Intro.flac" or "2-01 Intro.flac"), or 0.
+func discOf(f remoteFile, number int) int {
+	name := remoteName(f.Filename)
+	if dir := path.Base(path.Dir(name)); discFolder.MatchString(dir) {
+		n, _ := strconv.Atoi(strings.TrimLeft(dir, "CDISKcdisk _.-"))
+		return n
+	}
+	if m := discTrack.FindStringSubmatch(path.Base(name)); m != nil {
+		if n, _ := strconv.Atoi(m[2]); n == number {
+			n, _ = strconv.Atoi(m[1])
+			return n
+		}
+	}
+	return 0
+}
+
+// isTrack reports whether the file name ends in the track's title, with its number before it,
+// and is not on another disc.
 func isTrack(f remoteFile, t wantedTrack) bool {
+	if disc := discOf(f, t.Number); disc > 0 && t.Disc > 0 && disc != t.Disc {
+		return false
+	}
 	base := path.Base(remoteName(f.Filename))
 	name, title := words(strings.TrimSuffix(base, path.Ext(base))), words(t.Title)
 	before := len(name) - len(title)

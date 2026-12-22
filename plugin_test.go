@@ -989,7 +989,9 @@ func TestOnlyTracks(t *testing.T) {
 		"none sent":            {nil, []int64{1, 2, 3, 4, 5}},
 		"one track":            {[]wantedTrack{{1, 9, "Mystery (reprise)"}}, []int64{2}},
 		"two discs":            {[]wantedTrack{{2, 2, "Who?"}, {1, 9, "Mystery (reprise)"}}, []int64{2, 5}},
-		"same name and number": {[]wantedTrack{{2, 1, "Intro"}}, []int64{1, 2, 3, 4, 5}},
+		"same name and number": {[]wantedTrack{{2, 1, "Intro"}}, []int64{4}},
+		"only on another disc": {[]wantedTrack{{2, 9, "Mystery (reprise)"}}, []int64{1, 2, 3, 4, 5}},
+		"disc not sent":        {[]wantedTrack{{0, 1, "Intro"}}, []int64{1, 2, 3, 4, 5}},
 		"one track not found":  {[]wantedTrack{{1, 9, "Mystery (reprise)"}, {1, 3, "Other"}}, []int64{1, 2, 3, 4, 5}},
 		"number disagrees":     {[]wantedTrack{{1, 8, "Mystery (reprise)"}}, []int64{1, 2, 3, 4, 5}},
 		"no title":             {[]wantedTrack{{1, 9, ""}}, []int64{1, 2, 3, 4, 5}},
@@ -1261,5 +1263,16 @@ func TestGrabAgainStartsANewDownloadWhenTheOldOneIsOver(t *testing.T) {
 	delete(f.directory, downloadDirectoryEndpoint(second))
 	if third := add(); third == first || third == second || f.posts != 3 {
 		t.Fatalf("finished album without its files returned again, posts %d", f.posts)
+	}
+}
+
+func TestDiscOf(t *testing.T) {
+	for name, want := range map[string]int{
+		`A\CD2\01 - Intro.flac`: 2, `A\Disc 03\01 - Intro.flac`: 3, `A\disk_1\2-01 Intro.flac`: 1,
+		`A\2-01 - Intro.flac`: 2, `A\1.01 Intro.flac`: 1, `A\01 - Intro.flac`: 0, `A\10-20 Intro.flac`: 0, `A\2-011.flac`: 0,
+	} {
+		if got := discOf(remoteFile{name, 1}, 1); got != want {
+			t.Errorf("%s: disc %d, want %d", name, got, want)
+		}
 	}
 }

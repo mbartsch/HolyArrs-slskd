@@ -139,7 +139,7 @@ and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
   unfilled tracks. It may grab another full album to fill a missing track, because
   no HolyArrs release yet tells the plugin which tracks it needs. If a later one sends
   `tracks` with the download, the plugin queues only those files when each track's
-  number and title match exactly one file, and the whole album otherwise.
+  disc, number and title match exactly one file, and the whole album otherwise.
   The plugin cannot request a track by MusicBrainz ID or hold an import for a
   manual match. Check HolyArrs' import plan and keep the original files available
   for manual import if a track could not be matched.

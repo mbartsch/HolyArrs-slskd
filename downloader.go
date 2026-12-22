@@ -10,6 +10,8 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -56,6 +58,57 @@ type downloadJob struct {
 // peerWait is how long an album waits for an offline peer before it fails.
 const peerWait = 10 * time.Minute
 
+type wantedTrack struct {
+	Disc   int    `json:"disc"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+}
+
+// onlyTracks keeps the offer's files for the wanted tracks. Unless every track has exactly
+// one file with its number and title, the offer stays whole: a wrong guess loses a track.
+func onlyTracks(o offer, tracks []wantedTrack) offer {
+	if len(tracks) == 0 {
+		return o
+	}
+	keep := map[int]bool{}
+	for _, t := range tracks {
+		hit := -1
+		for i, f := range o.Files {
+			if !isTrack(f, t) {
+				continue
+			}
+			if hit >= 0 {
+				return o
+			}
+			hit = i
+		}
+		if hit < 0 || keep[hit] {
+			return o
+		}
+		keep[hit] = true
+	}
+	files, paths := []remoteFile{}, []string(nil)
+	for i, f := range o.Files {
+		if keep[i] {
+			files = append(files, f)
+			if i < len(o.Paths) {
+				paths = append(paths, o.Paths[i])
+			}
+		}
+	}
+	o.Files, o.Paths = files, paths
+	return o
+}
+
+// isTrack reports whether the file name ends in the track's title, with its number before it.
+func isTrack(f remoteFile, t wantedTrack) bool {
+	base := path.Base(remoteName(f.Filename))
+	name, title := words(strings.TrimSuffix(base, path.Ext(base))), words(t.Title)
+	before := len(name) - len(title)
+	return len(title) > 0 && before > 0 && slices.Equal(name[before:], title) &&
+		slices.ContainsFunc(name[:before], func(w string) bool { n, err := strconv.Atoi(w); return err == nil && n == t.Number })
+}
+
 func destination(id string) string { return "holyarrs/" + id }
 
 func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
@@ -78,6 +131,8 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		File        []byte `json:"file"`
 		Stopped     bool   `json:"stopped"`
 		DeleteFiles bool   `json:"delete_files"`
+		// Tracks are the tracks HolyArrs still needs; no HolyArrs release sends them yet.
+		Tracks []wantedTrack `json:"tracks"`
 	}
 	if err := json.Unmarshal(j.Payload, &in); err != nil {
 		return nil, errors.New("invalid downloader request")
@@ -93,8 +148,10 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 		if len(in.File) > 1024 || json.Unmarshal(in.File, &d) != nil || !keyPattern.MatchString(d.OfferID) {
 			return nil, errors.New("invalid Soulseek release descriptor")
 		}
+		o, ok := p.store.state.Offers[d.OfferID]
+		o = onlyTracks(o, in.Tracks)
 		for id, r := range p.store.state.Jobs {
-			if !r.Removed && r.OfferID == d.OfferID && r.Category == in.Category {
+			if !r.Removed && r.OfferID == d.OfferID && r.Category == in.Category && (!ok || slices.Equal(r.Offer.Files, o.Files)) {
 				if r.Removing {
 					return nil, errors.New("album removal is still pending; retry removal first")
 				}
@@ -104,7 +161,6 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 				return map[string]string{"id": id}, nil
 			}
 		}
-		o, ok := p.store.state.Offers[d.OfferID]
 		if !ok {
 			return nil, errors.New("search result expired; search again")
 		}

@@ -11,8 +11,10 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -972,5 +974,68 @@ func TestOfflinePeerFailsAfterWaitAndCanBeAddedAgain(t *testing.T) {
 	}
 	if j := list(); j.State != "queued" {
 		t.Fatalf("added again: %+v", j)
+	}
+}
+
+func TestOnlyTracks(t *testing.T) {
+	o := offer{Files: []remoteFile{
+		{`A\\Album\\CD1\\01 - Intro.flac`, 1}, {`A\\Album\\CD1\\09-Mystery Reprise.flac`, 2}, {`A\\Album\\CD1\\10 - Mystery Reprise (Remix).flac`, 3},
+		{`A\\Album\\CD2\\01 - Intro.flac`, 4}, {`A\\Album\\CD2\\2-02 - Artist - Who?.flac`, 5}}, Paths: []string{"CD1", "CD1", "CD1", "CD2", "CD2"}}
+	for name, c := range map[string]struct {
+		tracks []wantedTrack
+		sizes  []int64
+	}{
+		"none sent":            {nil, []int64{1, 2, 3, 4, 5}},
+		"one track":            {[]wantedTrack{{1, 9, "Mystery (reprise)"}}, []int64{2}},
+		"two discs":            {[]wantedTrack{{2, 2, "Who?"}, {1, 9, "Mystery (reprise)"}}, []int64{2, 5}},
+		"same name and number": {[]wantedTrack{{2, 1, "Intro"}}, []int64{1, 2, 3, 4, 5}},
+		"one track not found":  {[]wantedTrack{{1, 9, "Mystery (reprise)"}, {1, 3, "Other"}}, []int64{1, 2, 3, 4, 5}},
+		"number disagrees":     {[]wantedTrack{{1, 8, "Mystery (reprise)"}}, []int64{1, 2, 3, 4, 5}},
+		"no title":             {[]wantedTrack{{1, 9, ""}}, []int64{1, 2, 3, 4, 5}},
+	} {
+		got := onlyTracks(o, c.tracks)
+		var sizes []int64
+		for i, f := range got.Files {
+			sizes = append(sizes, f.Size)
+			if want := path.Base(path.Dir(remoteName(f.Filename))); got.Paths[i] != want {
+				t.Errorf("%s: %s has path %q", name, f.Filename, got.Paths[i])
+			}
+		}
+		if !slices.Equal(sizes, c.sizes) {
+			t.Errorf("%s: kept %v, want %v", name, sizes, c.sizes)
+		}
+	}
+}
+
+func TestAddQueuesOnlyWantedTracks(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	o := offer{Username: "peer", Title: "Artist - Album [FLAC]", Files: []remoteFile{{`Album\01 - One.flac`, 100}, {`Album\02 - Two.flac`, 200}}, Created: time.Now().Unix()}
+	id := offerID(o)
+	p.store.state.Offers[id] = o
+	file, _ := json.Marshal(descriptor{id})
+	add := func(tracks ...wantedTrack) string {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": file, "category": "music", "tracks": tracks}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.(map[string]string)["id"]
+	}
+	one := add(wantedTrack{1, 2, "Two"})
+	if got := f.batches[one].Transfers; len(got) != 1 || got[0].Size != 200 {
+		t.Fatalf("queued %+v, want only track 2", got)
+	}
+	if again := add(wantedTrack{1, 2, "Two"}); again != one || f.posts != 1 {
+		t.Fatalf("retry made another batch: %s posts=%d", again, f.posts)
+	}
+	whole := add()
+	if whole == one || len(f.batches[whole].Transfers) != 2 {
+		t.Fatalf("whole album reused the one-track job: %+v", f.batches[whole])
+	}
+	if len(p.store.state.Offers[id].Files) != 2 {
+		t.Fatal("saved offer lost files")
 	}
 }

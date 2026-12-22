@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -9,6 +10,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -25,8 +27,10 @@ type descriptor struct {
 	OfferID string `json:"offer_id"`
 }
 type searchResponse struct {
-	Username string       `json:"username"`
-	Files    []searchFile `json:"files"`
+	Username          string       `json:"username"`
+	Files             []searchFile `json:"files"`
+	HasFreeUploadSlot bool         `json:"hasFreeUploadSlot"`
+	QueueLength       int64        `json:"queueLength"`
 }
 
 // searchFile is a search result file with the quality its peer reports; 0 is unknown.
@@ -265,7 +269,7 @@ func (p *plugin) searchRetries(ctx context.Context, skip string, retries []retry
 	if len(out) == 0 {
 		return nil, firstErr
 	}
-	sort.Slice(out, func(i, j int) bool { return offerID(out[i]) < offerID(out[j]) })
+	bestFirst(out)
 	if p.maxReleases > 0 && len(out) > p.maxReleases {
 		out = out[:p.maxReleases]
 	}
@@ -388,7 +392,7 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 					title = artist + " - " + title
 				}
 				title = albumLeadingYear.ReplaceAllString(title, "$1$5 ($2$3$4)")
-				o = offer{Username: r.Username, Title: title, Created: time.Now().Unix()}
+				o = offer{Username: r.Username, Title: title, Created: time.Now().Unix(), free: r.HasFreeUploadSlot, queue: r.QueueLength}
 			}
 			o.Files = append(o.Files, f)
 			groups[key] = o
@@ -474,7 +478,7 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 				if artist != "" && !containsWords(title, artist) {
 					title = artist + " - " + title
 				}
-				out = append(out, offer{Username: o.Username, Title: title + tag(o.Username, []remoteFile{f}), Created: o.Created, Files: []remoteFile{f}})
+				out = append(out, offer{Username: o.Username, Title: title + tag(o.Username, []remoteFile{f}), Created: o.Created, Files: []remoteFile{f}, free: o.free, queue: o.queue})
 			}
 			continue
 		}
@@ -483,16 +487,24 @@ func groupOffers(responses []searchResponse, artist, text string, filters ...sea
 		o.Title += tag(o.Username, unique)
 		out = append(out, o)
 	}
-	sort.Slice(out, func(i, j int) bool {
-		if out[i].Title != out[j].Title {
-			return out[i].Title < out[j].Title
-		}
-		return offerID(out[i]) < offerID(out[j])
-	})
-	if len(out) > 200 {
-		out = out[:200]
-	}
+	bestFirst(out)
 	return out
+}
+
+// bestFirst puts FLAC before other formats, then peers that can send now, then shorter queues,
+// so that the limit on releases drops the least useful ones.
+func bestFirst(offers []offer) {
+	rank := func(b bool) int {
+		if b {
+			return 0
+		}
+		return 1
+	}
+	flac := func(o offer) int { return rank(audioFormat(o.Files[0].Filename) == "FLAC") }
+	slices.SortFunc(offers, func(a, b offer) int {
+		return cmp.Or(cmp.Compare(flac(a), flac(b)), cmp.Compare(rank(a.free), rank(b.free)),
+			cmp.Compare(a.queue, b.queue), cmp.Compare(offerID(a), offerID(b)))
+	})
 }
 
 // qualityTag gives the quality every file reports, in words HolyArrs reads from a title:

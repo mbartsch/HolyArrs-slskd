@@ -24,6 +24,9 @@ type offer struct {
 	Files    []remoteFile `json:"files"`
 	Paths    []string     `json:"paths,omitempty"`
 	Created  int64        `json:"created"`
+	// The peer's upload slot and queue when it answered; only used to sort results, never saved.
+	free  bool
+	queue int64
 }
 
 type record struct {

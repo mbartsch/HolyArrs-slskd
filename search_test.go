@@ -178,3 +178,38 @@ func TestSearchIsStoppedAndItsResponsesRead(t *testing.T) {
 		t.Fatalf("responses %v, stops %d, err %v", r, stopped.Load(), err)
 	}
 }
+
+func TestReleaseLimitKeepsTheBestResults(t *testing.T) {
+	var peers []map[string]any
+	add := func(name, ext string, free bool, queue int) {
+		peers = append(peers, map[string]any{"username": name, "hasFreeUploadSlot": free, "queueLength": queue,
+			"files": []map[string]any{{"filename": `Artist\Album\01.` + ext, "size": 100}}})
+	}
+	for i := range 30 {
+		add(fmt.Sprint("mp3-", i), "mp3", true, 0)
+	}
+	add("flac-long-queue", "flac", false, 900)
+	add("flac-short-queue", "flac", false, 3)
+	add("flac-free", "flac", true, 0)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/responses") {
+			json.NewEncoder(w).Encode(peers)
+			return
+		}
+		fmt.Fprint(w, `{"endedAt":"2026-11-30T14:00:00Z"}`)
+	}))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	p.maxReleases = 4
+	offers, err := p.searchRetries(context.Background(), "", []retry{{"Artist Album", "Artist", "Artist Album"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, o := range offers {
+		got = append(got, o.Username)
+	}
+	if len(got) != 4 || !reflect.DeepEqual(got[:3], []string{"flac-free", "flac-short-queue", "flac-long-queue"}) {
+		t.Fatalf("kept %v", got)
+	}
+}

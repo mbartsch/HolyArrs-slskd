@@ -1223,3 +1223,43 @@ func TestRemoveCancelsOtherDiscsWhenOneBatchIsMissing(t *testing.T) {
 		t.Fatalf("cancelled %v", f.deleted)
 	}
 }
+
+func TestGrabAgainStartsANewDownloadWhenTheOldOneIsOver(t *testing.T) {
+	f := &fakeSlskd{batches: map[string]batch{}, directory: map[string]string{}}
+	srv := httptest.NewServer(http.HandlerFunc(f.serve))
+	defer srv.Close()
+	p := testPlugin(t, srv)
+	_, payload := seedOffer(t, p)
+	add := func() string {
+		t.Helper()
+		answer, err := p.downloader(context.Background(), request("add", map[string]any{"file": payload, "category": "music"}))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return answer.(map[string]string)["id"]
+	}
+	end := func(id, state string) {
+		ended := time.Now().Add(-time.Hour)
+		for i := range f.batches[id].Transfers {
+			f.batches[id].Transfers[i].State, f.batches[id].Transfers[i].EndedAt = state, &ended
+		}
+	}
+	first := add()
+	end(first, "Completed, Cancelled")
+	second := add()
+	if second == first || f.posts != 2 {
+		t.Fatalf("failed album returned again, posts %d", f.posts)
+	}
+	if add() != second {
+		t.Fatal("album in progress queued twice")
+	}
+	end(second, "Completed, Succeeded")
+	f.directory[downloadDirectoryEndpoint(second)] = `{"files":[{"fullName":"01.flac","length":100},{"fullName":"02.flac","length":200}]}`
+	if add() != second || !p.store.state.Jobs[second].Completed || add() != second {
+		t.Fatal("finished album with its files queued again")
+	}
+	delete(f.directory, downloadDirectoryEndpoint(second))
+	if third := add(); third == first || third == second || f.posts != 3 {
+		t.Fatalf("finished album without its files returned again, posts %d", f.posts)
+	}
+}

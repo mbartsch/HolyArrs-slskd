@@ -161,6 +161,9 @@ func (p *plugin) downloader(ctx context.Context, j hookJob) (any, error) {
 				if r.Removing {
 					return nil, errors.New("album removal is still pending; retry removal first")
 				}
+				if r.Sent && p.over(ctx, id, r) {
+					continue
+				}
 				if r.Unreachable { // asked again: wait for the peer once more
 					r.Queued, r.Unreachable = time.Now().Unix(), false
 					if err := p.store.saveJob(id, r); err != nil {
@@ -364,20 +367,9 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		return p.retryFailed(ctx, id, r, combined, job)
 	}
 	if job.State == "finished" && !r.Completed {
-		var dir downloadDirectory
-		_, err := p.slskd.call(ctx, "GET", downloadDirectoryEndpoint(id)+"?recursive=true", nil, &dir)
-		if err != nil && !errors.Is(err, statusError(404)) {
+		missing, err := p.missingFiles(ctx, id, job)
+		if err != nil {
 			return downloadJob{}, err
-		}
-		files := make(map[string]int64)
-		for _, f := range dir.Files {
-			files[remoteName(f.FullName)] = f.Length
-		}
-		missing := 0
-		for _, f := range job.Files {
-			if files[f.Name] != f.Size {
-				missing++
-			}
 		}
 		if missing > 0 {
 			// slskd records transfer success before moving the file into downloads.
@@ -398,6 +390,37 @@ func (p *plugin) job(ctx context.Context, id string, r record) (downloadJob, err
 		}
 	}
 	return job, nil
+}
+
+// missingFiles counts the job's files that are not complete in its download folder.
+func (p *plugin) missingFiles(ctx context.Context, id string, job downloadJob) (int, error) {
+	var dir downloadDirectory
+	_, err := p.slskd.call(ctx, "GET", downloadDirectoryEndpoint(id)+"?recursive=true", nil, &dir)
+	if err != nil && !errors.Is(err, statusError(404)) {
+		return 0, err
+	}
+	files := make(map[string]int64)
+	for _, f := range dir.Files {
+		files[remoteName(f.FullName)] = f.Length
+	}
+	missing := 0
+	for _, f := range job.Files {
+		if files[f.Name] != f.Size {
+			missing++
+		}
+	}
+	return missing, nil
+}
+
+// over reports whether a queued album failed, or finished and has since lost files, so that
+// grabbing it again needs a new download. If slskd cannot tell, the album is kept.
+func (p *plugin) over(ctx context.Context, id string, r record) bool {
+	job, err := p.job(ctx, id, r)
+	if err != nil || job.State != "finished" {
+		return err == nil && job.State == "failed"
+	}
+	missing, err := p.missingFiles(ctx, id, job)
+	return err == nil && missing > 0
 }
 
 // retryFailed queues an album's failed files again in a new batch with the same folder.

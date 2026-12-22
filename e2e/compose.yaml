@@ -1,0 +1,54 @@
+# Private Soulseek lab: own server, one sharing peer, one downloading slskd, one HolyArrs.
+# Nothing here connects to the public Soulseek network. All credentials are throwaway.
+name: slskd-e2e
+services:
+  soulfind:
+    image: ghcr.io/soulfind-dev/soulfind:latest
+    tmpfs: ["/data:mode=1777"]
+    command: ["soulfind", "--port", "2242"]
+  peer:
+    image: slskd/slskd:0.26.2
+    user: "1000:1000"
+    depends_on: &ready
+      soulfind: {condition: service_started}
+      fixtures: {condition: service_completed_successfully}
+    tmpfs: ["/app:uid=1000,gid=1000"]
+    environment: &slskd
+      SLSKD_SLSK_USERNAME: e2e-peer
+      SLSKD_SLSK_PASSWORD: e2e-password
+    volumes:
+      - ./slskd.yml:/app/slskd.yml:ro
+      - share:/share:ro
+      - peer:/data
+  slskd:
+    image: slskd/slskd:0.26.2
+    user: "1000:1000"
+    depends_on: *ready
+    tmpfs: ["/app:uid=1000,gid=1000"]
+    environment:
+      <<: *slskd
+      SLSKD_SLSK_USERNAME: e2e-main
+    ports: ["127.0.0.1:15030:5030"]
+    volumes:
+      - ./slskd.yml:/app/slskd.yml:ro
+      - data:/data
+  holyarrs:
+    image: holyarrs/holyarrs:1.4.12
+    depends_on: *ready
+    ports: ["127.0.0.1:16262:6262"]
+    volumes:
+      - config:/config
+      - data:/data
+  fixtures:
+    build:
+      dockerfile_inline: |
+        FROM alpine:3.22
+        COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/
+    entrypoint: ["/bin/sh", "/fixtures.sh"]
+    volumes:
+      - ./fixtures.sh:/fixtures.sh:ro
+      - ./tracks.tsv:/tracks.tsv:ro
+      - share:/share
+      - data:/data
+      - peer:/peer
+volumes: {share: {}, data: {}, peer: {}, config: {}}

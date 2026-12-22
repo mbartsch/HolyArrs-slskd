@@ -1,0 +1,16 @@
+remote_file_management: true
+directories:
+  downloads: /data/downloads
+  incomplete: /data/incomplete
+shares: # only the peer mounts files here
+  directories: [/share]
+web:
+  authentication:
+    api_keys:
+      e2e:
+        key: e2e-throwaway-api-key
+        role: readwrite
+        cidr: 0.0.0.0/0,::/0
+soulseek:
+  address: soulfind
+  port: 2242

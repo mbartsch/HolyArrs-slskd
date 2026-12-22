@@ -62,6 +62,25 @@ If `/downloads` inside slskd is `/mnt/slskd` inside HolyArrs, set a downloader p
 pair from `/downloads` to `/mnt/slskd`. The plugin reports each album under
 `/downloads/holyarrs/<batch UUID>/`; HolyArrs imports and names its files normally.
 
+## Test against real servers
+
+`e2e/` runs the plugin in HolyArrs 1.4.12 with two slskd 0.26.2 servers on a private
+Soulseek server, so it needs no Soulseek account. It searches for, downloads and imports
+a two-CD album made of test tones. It needs Docker and Python 3, and internet access for
+HolyArrs' album metadata.
+
+```sh
+./build.sh
+docker compose -f e2e/compose.yaml up -d --build
+python3 e2e/run.py build/amd64
+docker compose -f e2e/compose.yaml down
+```
+
+Run `run.py` again after each rebuild. Avoid `down -v`: it makes HolyArrs register as a
+new install with its metadata server, which refuses further installs for a while after
+several in a row. HolyArrs is at `http://127.0.0.1:16262` (`e2e` / `e2e-password-123`)
+and slskd at `http://127.0.0.1:15030` (`slskd` / `slskd`).
+
 ## Behavior and limits
 
 - Each search ends 15 seconds after the last peer response, or is stopped at
